@@ -22,6 +22,8 @@ python -m gamefile inspect "D:\Games\R11_chs.exe"
 python -m gamefile strings "D:\Games\R11_chs.exe" --section .rsrc --language ja
 python -m gamefile strings "D:\Games\r11_sc_beta.exe" --section "[overlay]" --max-results 50
 python -m gamefile list "D:\Games\Game\data.zip"
+python -m gamefile list "D:\Games\R11\voice.afs" --start 2000 --limit 100
+python -m gamefile extract "D:\Games\R11\bgmpc.afs" --member 0 -o "D:\Games\sample.ogg"
 python -m gamefile decode "D:\Games\Game\data.zip" --member "scenario/start.txt" --encoding cp932 -o "D:\Games\start_utf8.txt"
 ```
 
@@ -34,12 +36,17 @@ python -m gamefile decode "D:\Games\Game\data.zip" --member "scenario/start.txt"
 | `.txt`、`.ks`、`.rpy`、`.tjs`、`.json` 等文本 | 编码候选、严格解码、UTF-8 导出 |
 | CP932、GB18030、Big5、EUC-JP、UTF-8、UTF-16 | 自动候选排序、手动指定编码；UTF-16 优先依据 BOM 或 NUL 分布 |
 | ZIP／TAR、部分 GZIP/TAR | 列出文件、受限读取单个文本成员，绝不展开到磁盘 |
+| CRI AFS (`.afs`) | 读取成员数量、名称（如有）、偏移、大小及文件头；按索引分页列出成员，单个成员可另存（最多 8 MiB） |
 | XP3、RPA、UnityFS、Ren'Py `.rpyc` | 识别已知签名或扩展名；目前不解包、不解密 |
 | HXP、ARC、PAK、DAT | 未知封包的扩展名提示、头部线索和可读字符串扫描；不声称支持内部结构 |
 | PNG、JPEG、Ogg、RIFF、PDF | 文件类型及部分头部元数据 |
 | Windows PE EXE | 节表、文件偏移、大小、熵值、附加区、Win32 资源目录；RT_STRING 的 UTF-16 文本。可指定节名扫描，默认跳过高熵区域 |
 
 `inspect` 会报告 EXE 的节和资源，资源条目中的 `offset` 是原文件的字节偏移。`strings` 会显示字符串对应的节和偏移；`--section Sdata` 可单独查看节，`--section "[overlay]"` 可查看文件末尾的附加数据。命令行和桌面版在 PE 文件中默认跳过前 64 KiB 样本熵值高于 7.85 bit/byte 的区域，并在 `skipped_high_entropy_regions` 列出它们。熵值只是判断直接解码是否有意义的线索，不等于压缩或加密的证明。显式指定节仍可查看原始扫描结果，随机字节也可能被误识别为汉字。
+
+AFS 的 `list` 返回索引 `index`、原始文件名 `original_name`、实际文件头推测的 `signature_type`，名称仅作参考。指定 `--start`、`--limit` 可浏览大型语音包的后续成员。使用 `extract --member 0 -o sample.ogg` 可复制第 0 个原始成员到新文件；工具不会转换音频或图像格式，也不会覆盖已有文件。桌面界面的“压缩包内路径”可填写 AFS 成员的数字索引，然后预览适合文本的成员；`BIP`／`T2P` 的专有结构目前不解码。
+
+对用户提供的八个 AFS 样本逐一读取目录：`bg.afs` 974 项、`chr.afs` 1894 项、`ev.afs` 316 项，主要是 `.BIP`／`.T2P` 图像；`etc.afs` 25 项，包括字体和界面文件；`bgmpc.afs` 74 项虽名为 `.ADX`，成员实际以 `OggS` 开头；`se.afs` 468 项（425 个 Ogg 和 43 个 RIFF）；`voice.afs` 12158 项，成员头均为 Ogg；`bgm.afs` 74 项无内置名称表，文件头未识别。`file.dir` 是纯文本清单，列有未提供的 `mac.afs`。当前这些包的成员目录没有直接显示剧情脚本，剧情文本需要进一步检查 `mac.afs` 或其他游戏数据。
 
 以用户提供的两个样本验证：`R11_chs.exe` 的资源字符串可读到 `Memories Off 想い出にかわる君`（资源标签不一定是游戏正式名称），菜单中有分辨率选项，其他节包含 `Save Game` 等界面词；`r11_sc_beta.exe` 有约 1.45 MiB 附加区，其样本熵值很高，直接把字节当作中文解码会得到伪文本。它们的剧情对白不因 PE 结构可解析而自动可提取。两个原始 EXE 不纳入仓库。
 
