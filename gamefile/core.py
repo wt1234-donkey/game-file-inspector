@@ -113,7 +113,92 @@ def scan_strings(data: bytes, min_chars: int = 6, language: str = "auto", max_re
             found.append({"offset": match.start(), "encoding": result["encoding"], "text": value[:500]})
             if len(found) == max_results:
                 break
-    return found
+    # ASCII text stored in UTF-16LE is common in Win32 resources and diagnostics.
+    # A narrow character range avoids labeling random executable bytes as prose.
+    for match in re.finditer(rb"(?:[\x20-\x7e]\x00){3,}", data):
+        value = match.group().decode("utf-16-le").strip()
+        if len(value) >= min_chars:
+            found.append({"offset": match.start(), "encoding": "utf-16-le", "text": value[:500]})
+            if len(found) >= max_results:
+                break
+    return sorted(found, key=lambda item: item["offset"])[:max_results]
+
+
+def scan_file_strings(path: str | Path, min_chars: int = 6, language: str = "auto", max_results: int = 200, section: str | None = None) -> dict:
+    """Scan up to 64 MiB; optionally target a named PE section or its overlay."""
+    path = Path(path)
+    size = path.stat().st_size
+    limit = 64 * 1024 * 1024
+    if not 1 <= max_results <= 10000:
+        raise ValueError("max_results must be 1..10000")
+    regions = []
+    skipped = []
+    pe_info = None
+    with path.open("rb") as signature_stream:
+        is_mz = signature_stream.read(2) == b"MZ"
+    if is_mz and size <= limit:
+        from .pe import inspect_pe
+        try:
+            pe_info = inspect_pe(path)
+        except ValueError:
+            pass
+    if section:
+        if pe_info is None or "sections" not in pe_info:
+            raise ValueError("Named section scan requires a PE file no larger than 64 MiB")
+        matched = next((s for s in pe_info["sections"] if s["name"] == section), None)
+        if section == "[overlay]" and pe_info["overlay_size"]:
+            start, length = pe_info["overlay_offset"], pe_info["overlay_size"]
+        elif matched and matched["available"]:
+            start, length = matched["offset"], matched["available"]
+        else:
+            raise ValueError("Section does not exist or has no raw file bytes")
+        regions = [(section, start, min(length, limit))]
+    elif pe_info is not None and "sections" in pe_info:
+        for item in pe_info["sections"]:
+            if not item["available"]:
+                continue
+            if item["entropy"] > 7.85:
+                skipped.append(item["name"])
+            else:
+                regions.append((item["name"], item["offset"], item["available"]))
+        if pe_info["overlay_size"]:
+            from .pe import _entropy
+            with path.open("rb") as stream:
+                stream.seek(pe_info["overlay_offset"])
+                overlay_sample = stream.read(min(65536, pe_info["overlay_size"]))
+            if _entropy(overlay_sample) > 7.85:
+                skipped.append("[overlay]")
+            else:
+                regions.append(("[overlay]", pe_info["overlay_offset"], pe_info["overlay_size"]))
+        regions.sort(key=lambda row: row[1])
+    else:
+        regions = [("[file]", 0, min(size, limit))]
+    found, seen = [], set()
+    with path.open("rb") as stream:
+        scanned = 0
+        for region_name, start, length in regions:
+            stream.seek(start)
+            offset, carry, remaining = start, b"", length
+            while remaining and len(found) < max_results:
+                chunk = stream.read(min(1024 * 1024, remaining))
+                if not chunk:
+                    break
+                window = carry + chunk
+                base = offset - len(carry)
+                for item in scan_strings(window, min_chars, language, max_results * 2):
+                    absolute = base + item["offset"]
+                    if absolute not in seen:
+                        found.append({**item, "offset": absolute, "region": region_name})
+                        seen.add(absolute)
+                        if len(found) >= max_results:
+                            break
+                carry = window[-8192:]
+                offset += len(chunk)
+                remaining -= len(chunk)
+                scanned += len(chunk)
+            if len(found) >= max_results:
+                break
+    return {"sample_bytes": scanned, "truncated": size > limit or len(found) >= max_results, "section": section, "skipped_high_entropy_regions": skipped, "strings": found}
 
 
 def _zip_entries(path: Path) -> list[dict]:
@@ -192,10 +277,11 @@ def inspect_file(path: str | Path, language: str = "auto") -> dict:
     if kind == "RIFF audio/video" and len(head) >= 12:
         details = {"form": head[8:12].decode("ascii", "replace")}
     if kind == "Windows executable (PE/DOS)" and len(head) >= 64:
-        offset = struct.unpack_from("<I", head, 0x3c)[0]
-        if offset + 24 <= len(head) and head[offset:offset+4] == b"PE\0\0":
-            machine, sections, timestamp = struct.unpack_from("<HHI", head, offset + 4)
-            details = {"pe_machine": hex(machine), "sections": sections, "timestamp_unix": timestamp}
+        from .pe import inspect_pe
+        try:
+            details = inspect_pe(path)
+        except ValueError as exc:
+            details = {"pe_error": str(exc)}
     if kind == "Ogg audio":
         details = {"codec_hint": "Vorbis" if b"vorbis" in head[:4096] else "Opus" if b"OpusHead" in head[:4096] else "unknown"}
     if kind == "GZIP stream":

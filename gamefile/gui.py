@@ -5,7 +5,7 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
-from .core import MAX_PREVIEW, decode_bytes, export_text, inspect_directory, inspect_file, read_member, recover_mojibake, scan_strings
+from .core import MAX_PREVIEW, decode_bytes, export_text, inspect_directory, inspect_file, read_member, recover_mojibake, scan_file_strings
 
 
 class Inspector(tk.Tk):
@@ -70,7 +70,7 @@ class Inspector(tk.Tk):
             self.inspect()
 
     def inspect(self):
-        self._run(lambda: self._show(json.dumps(inspect_file(self.path.get(), self.language.get()), ensure_ascii=False, indent=2), "只读分析：前 2 MiB；压缩包仅列目录"))
+        self._run(lambda: self._show(json.dumps(inspect_file(self.path.get(), self.language.get()), ensure_ascii=False, indent=2), "只读分析；PE 结构最多 64 MiB"))
 
     def open_folder(self):
         folder = filedialog.askdirectory()
@@ -92,8 +92,15 @@ class Inspector(tk.Tk):
 
     def strings(self):
         def action():
-            values = scan_strings(self._bytes(), language=self.language.get())
-            self._show("\n".join(f"{v['offset']:08X} [{v['encoding']}] {v['text']}" for v in values), f"发现 {len(values)} 条线索；仅扫描前 2 MiB")
+            if self.member.get():
+                from .core import scan_strings
+                values = scan_strings(self._bytes(), language=self.language.get())
+                summary = "压缩包成员"
+            else:
+                report = scan_file_strings(self.path.get(), language=self.language.get())
+                values = report["strings"]
+                summary = "最多扫描 64 MiB" + ("；文件已截断" if report["truncated"] else "")
+            self._show("\n".join(f"{v['offset']:08X} [{v['encoding']}] {v['text']}" for v in values), f"发现 {len(values)} 条线索；{summary}")
         self._run(action)
 
     def export(self):

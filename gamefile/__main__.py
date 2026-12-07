@@ -5,7 +5,7 @@ import json
 import sys
 from pathlib import Path
 
-from .core import MAX_PREVIEW, export_text, inspect_directory, inspect_file, list_entries, recover_mojibake, scan_strings
+from .core import export_text, inspect_directory, inspect_file, list_entries, recover_mojibake, scan_file_strings
 
 
 def main(argv=None):
@@ -25,6 +25,7 @@ def main(argv=None):
     strings.add_argument("--language", choices=("auto", "ja", "zh"), default="auto")
     strings.add_argument("--min-chars", type=int, default=6)
     strings.add_argument("--max-results", type=int, default=200)
+    strings.add_argument("--section", help="PE section name (e.g. .rsrc, Sdata) or [overlay]")
     dec = sub.add_parser("decode", help="decode to a NEW UTF-8 file")
     dec.add_argument("path", type=Path)
     dec.add_argument("-o", "--output", type=Path, required=True)
@@ -46,9 +47,7 @@ def main(argv=None):
         elif args.command == "list":
             result = list_entries(args.path)
         elif args.command == "strings":
-            with args.path.open("rb") as stream:
-                data = stream.read(MAX_PREVIEW)
-            result = {"sample_bytes": len(data), "truncated": args.path.stat().st_size > len(data), "strings": scan_strings(data, args.min_chars, args.language, args.max_results)}
+            result = scan_file_strings(args.path, args.min_chars, args.language, args.max_results, args.section)
         elif args.command == "decode":
             result = export_text(args.path, args.output, args.encoding, args.language, args.member)
         else:
