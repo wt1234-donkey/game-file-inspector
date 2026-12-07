@@ -7,6 +7,7 @@ from pathlib import Path
 
 from gamefile.core import decode_bytes, export_text, inspect_directory, inspect_file, list_entries, read_member, recover_mojibake, scan_file_strings, scan_strings
 from gamefile.pe import inspect_pe
+from gamefile.afs import read_index
 
 
 class CoreTests(unittest.TestCase):
@@ -87,6 +88,30 @@ class CoreTests(unittest.TestCase):
             scanned = scan_file_strings(path, min_chars=7, section="[overlay]")
             self.assertIn("OVERLAY-TEST", [x["text"] for x in scanned["strings"]])
             self.assertTrue(scan_strings("Window Label".encode("utf-16-le"), min_chars=6))
+
+    def test_afs_named_member_and_bounds(self):
+        blob = bytearray(256)
+        blob[:4] = b"AFS\0"
+        struct.pack_into("<I", blob, 4, 1)
+        struct.pack_into("<II", blob, 8, 64, 11)
+        struct.pack_into("<II", blob, 16, 128, 48)
+        blob[64:75] = b"OggSsample!"
+        blob[128:136] = b"BGM01.ADX"
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "bgmpc.afs"
+            path.write_bytes(blob)
+            info = read_index(path)
+            self.assertEqual(info["count"], 1)
+            self.assertEqual(info["entries"][0]["signature_type"], "Ogg audio")
+            self.assertEqual(read_index(path, start=1)["entries"], [])
+            self.assertEqual(read_member(path, "0:BGM01.ADX"), b"OggSsample!")
+            self.assertEqual(inspect_file(path)["format"], "CRI AFS resource archive")
+            with self.assertRaises(ValueError):
+                read_member(path, "1")
+            struct.pack_into("<I", blob, 8, 9999)
+            path.write_bytes(blob)
+            with self.assertRaises(ValueError):
+                read_index(path)
 
 
 if __name__ == "__main__":
