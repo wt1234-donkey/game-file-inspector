@@ -19,6 +19,7 @@ MAX_ENTRIES = 2000
 ENCODINGS = ("utf-8", "cp932", "gb18030", "big5", "euc_jp", "utf-16-le", "utf-16-be")
 TEXT_EXT = {".txt", ".csv", ".tsv", ".json", ".xml", ".yaml", ".yml", ".ini", ".cfg", ".log", ".ks", ".tjs", ".rpy", ".lua", ".py", ".srt", ".ass", ".vtt", ".html", ".htm", ".md", ".po", ".sjson"}
 MAGIC = (
+    (b"AFS\0", "CRI AFS resource archive", "archive"),
     (b"XP3\r\n", "KiriKiri XP3 resource package", "identify"),
     (b"RPA-3.0", "Ren'Py RPA archive", "identify"),
     (b"RPA-2.0", "Ren'Py RPA archive", "identify"),
@@ -218,16 +219,24 @@ def _tar_entries(path: Path) -> list[dict]:
 
 def list_entries(path: str | Path) -> list[dict]:
     path = Path(path)
+    with path.open("rb") as stream:
+        if stream.read(4) == b"AFS\0":
+            from .afs import read_index
+            return read_index(path, MAX_ENTRIES)["entries"]
     if zipfile.is_zipfile(path):
         return _zip_entries(path)
     if tarfile.is_tarfile(path):
         return _tar_entries(path)
-    raise ValueError("Archive listing supports ZIP and TAR (including compressed TAR) only")
+    raise ValueError("Archive listing supports AFS, ZIP and TAR only")
 
 
 def read_member(path: str | Path, name: str) -> bytes:
     """Read one small regular member into memory. Never extract paths onto disk."""
     path = Path(path)
+    with path.open("rb") as stream:
+        if stream.read(4) == b"AFS\0":
+            from .afs import read_entry
+            return read_entry(path, name, MAX_MEMBER)
     if zipfile.is_zipfile(path):
         with zipfile.ZipFile(path) as archive:
             item = archive.getinfo(name)
@@ -288,8 +297,12 @@ def inspect_file(path: str | Path, language: str = "auto") -> dict:
         details = {"note": "GZIP compressed stream; decompressed text requires explicit decode"}
     if capability == "archive":
         try:
-            details["entries"] = list_entries(path)
-            details["entries_truncated"] = len(details["entries"]) == MAX_ENTRIES
+            if head.startswith(b"AFS\0"):
+                from .afs import read_index
+                details.update(read_index(path, MAX_ENTRIES))
+            else:
+                details["entries"] = list_entries(path)
+                details["entries_truncated"] = len(details["entries"]) == MAX_ENTRIES
         except (OSError, ValueError, zipfile.BadZipFile, tarfile.TarError) as exc:
             details["archive_error"] = str(exc)
     sample = head[:65536]
