@@ -1,10 +1,12 @@
 import io
+import struct
 import tempfile
 import unittest
 import zipfile
 from pathlib import Path
 
-from gamefile.core import decode_bytes, export_text, inspect_directory, inspect_file, list_entries, read_member, recover_mojibake, scan_strings
+from gamefile.core import decode_bytes, export_text, inspect_directory, inspect_file, list_entries, read_member, recover_mojibake, scan_file_strings, scan_strings
+from gamefile.pe import inspect_pe
 
 
 class CoreTests(unittest.TestCase):
@@ -54,6 +56,37 @@ class CoreTests(unittest.TestCase):
             report = inspect_directory(root, "ja", limit=1)
             self.assertTrue(report["truncated"])
             self.assertEqual(report["scanned"], 1)
+
+    def test_pe_resource_string_and_section_scan(self):
+        # Minimal PE with a real RT_STRING tree and an appended overlay.
+        blob = bytearray(0x440)
+        blob[:2] = b"MZ"
+        struct.pack_into("<I", blob, 0x3c, 0x80)
+        blob[0x80:0x84] = b"PE\0\0"
+        struct.pack_into("<HHI", blob, 0x84, 0x14c, 1, 12345)
+        struct.pack_into("<H", blob, 0x94, 0xe0)
+        struct.pack_into("<H", blob, 0x98, 0x10b)
+        struct.pack_into("<I", blob, 0x98 + 92, 16)
+        struct.pack_into("<II", blob, 0x98 + 96 + 16, 0x1000, 0x100)
+        struct.pack_into("<8sIIII", blob, 0x178, b".rsrc\0\0\0", 0x200, 0x1000, 0x200, 0x200)
+        for relative, key, target in ((0, 6, 0x80000018), (0x18, 9, 0x80000030), (0x30, 0x411, 0x48)):
+            struct.pack_into("<H", blob, 0x200 + relative + 14, 1)
+            struct.pack_into("<II", blob, 0x200 + relative + 16, key, target)
+        text = "测试对话".encode("utf-16-le")
+        payload = struct.pack("<H", 4) + text + b"\0\0" * 15
+        struct.pack_into("<III", blob, 0x248, 0x1058, len(payload), 0)
+        blob[0x258:0x258 + len(payload)] = payload
+        blob[0x400:0x40c] = b"OVERLAY-TEST"
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "sample.exe"
+            path.write_bytes(blob)
+            report = inspect_pe(path)
+            self.assertEqual(report["overlay_offset"], 0x400)
+            self.assertEqual(report["resource_entries"][0]["strings"], [{"id": 128, "text": "测试对话"}])
+            self.assertEqual(inspect_file(path)["details"]["resource_entries"][0]["type"], "STRING")
+            scanned = scan_file_strings(path, min_chars=7, section="[overlay]")
+            self.assertIn("OVERLAY-TEST", [x["text"] for x in scanned["strings"]])
+            self.assertTrue(scan_strings("Window Label".encode("utf-16-le"), min_chars=6))
 
 
 if __name__ == "__main__":
