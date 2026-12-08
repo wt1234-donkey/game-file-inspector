@@ -165,22 +165,62 @@ export async function parsePE(file) {
 export async function parseZIP(file) {
   const tailSize = Math.min(file.size, 65557), tail = await bytesAt(file, file.size - tailSize, tailSize), tv = view(tail);
   let eocd = -1;
-  for (let i = tail.length - 22; i >= 0; i--) if (u32(tv,i) === 0x06054b50) { eocd = i; break; }
+  for (let i = tail.length - 22; i >= 0; i--) if (u32(tv,i) === 0x06054b50 && i + 22 + u16(tv,i+20) === tail.length) { eocd = i; break; }
   if (eocd < 0) throw Error('ZIP 中央目录未找到');
   const count = u16(tv,eocd+10), size = u32(tv,eocd+12), offset = u32(tv,eocd+16);
-  if (count > 10000 || size > 8 * MiB || offset + size > file.size) throw Error('ZIP 目录超出网页上限');
+  if (u16(tv,eocd+4)!==0 || u16(tv,eocd+6)!==0 || u16(tv,eocd+8)!==count) throw Error('暂不支持分卷 ZIP');
+  if (count===0xffff || size===0xffffffff || offset===0xffffffff) throw Error('暂不支持 ZIP64 目录');
+  if (count > 10000 || size > 8 * MiB || offset + size > file.size - tailSize + eocd) throw Error('ZIP 目录超出网页上限');
   const raw = await bytesAt(file,offset,size), v=view(raw), items=[];
   let p=0;
   for (let i=0; i<count; i++) {
     if (!safe(v,p,46) || u32(v,p)!==0x02014b50) throw Error('ZIP 目录损坏');
     const nameLen=u16(v,p+28), extra=u16(v,p+30), comment=u16(v,p+32);
     if (!safe(v,p+46,nameLen+extra+comment)) throw Error('ZIP 文件名越界');
-    const utf8=(u16(v,p+8)&0x800)!==0;
-    const name=decoder(utf8?'utf-8':'windows-1252').decode(raw.subarray(p+46,p+46+nameLen));
-    items.push({index:i,name,offset:u32(v,p+42),size:u32(v,p+24),packed:u32(v,p+20),method:u16(v,p+10)});
+    const flags=u16(v,p+8),utf8=(flags&0x800)!==0, nameBytes=raw.subarray(p+46,p+46+nameLen);
+    let name,nameEncoding= utf8?'UTF-8':'旧版 ZIP 文件名编码未声明';
+    if(utf8) name=decoder('utf-8',true).decode(nameBytes);
+    else if(nameBytes.every(b=>b<128)) name=ascii(nameBytes);
+    else {try{name=decoder('shift_jis',true).decode(nameBytes);nameEncoding='按 Shift-JIS 猜测';}
+      catch{name=decoder('windows-1252').decode(nameBytes);nameEncoding='按 Windows-1252 猜测';}}
+    const packed=u32(v,p+20),size=u32(v,p+24),localOffset=u32(v,p+42),disk=u16(v,p+34);
+    if(packed===0xffffffff||size===0xffffffff||localOffset===0xffffffff) throw Error('暂不支持 ZIP64 成员');
+    if(disk!==0||localOffset+30>file.size) throw Error('ZIP 成员位置无效或属于其他分卷');
+    items.push({index:i,name,nameEncoding,offset:localOffset,size,packed,method:u16(v,p+10),flags,crc:u32(v,p+16),directory:name.endsWith('/')});
     p+=46+nameLen+extra+comment;
   }
-  return {kind:'zip',count,items,note:'仅列目录；部分旧 ZIP 文件名编码可能需要在桌面版核对。'};
+  return {kind:'zip',count,items,note:'点击成员按需解压和预览。旧 ZIP 文件名编码未声明时仅作猜测；不运行成员文件。'};
+}
+function crc32(bytes){let crc=0xffffffff;for(const byte of bytes){crc^=byte;for(let j=0;j<8;j++)crc=crc&1?(crc>>>1)^0xedb88320:crc>>>1;}return (crc^0xffffffff)>>>0;}
+export async function zipMember(file,item) {
+  const max=32*MiB;
+  if(item.directory) throw Error('这是目录，没有可读取的内容');
+  if(item.flags&1) throw Error('ZIP 成员已加密，无法在网页中读取');
+  if(item.flags&0x40) throw Error('暂不支持强加密 ZIP 成员');
+  if(item.method!==0 && item.method!==8) throw Error(`暂不支持 ZIP 压缩方法 ${item.method}`);
+  if(item.size>max||item.packed>max) throw Error('单个 ZIP 成员的压缩或解压大小超过 32 MiB 上限');
+  if(item.packed===0&&item.size!==0) throw Error('ZIP 成员压缩大小无效');
+  const header=await bytesAt(file,item.offset,30),v=view(header);
+  if(u32(v,0)!==0x04034b50) throw Error('ZIP 本地文件头损坏');
+  if((u16(v,6)&1)!==(item.flags&1)||u16(v,8)!==item.method) throw Error('ZIP 本地文件头与目录不一致');
+  const start=item.offset+30+u16(v,26)+u16(v,28);
+  if(start+item.packed>file.size) throw Error('ZIP 成员数据越界');
+  const compressed=await bytesAt(file,start,item.packed);
+  let result;
+  if(item.method===0) result=compressed;
+  else {
+    if(typeof DecompressionStream==='undefined') throw Error('当前浏览器不支持 Deflate 解压');
+    let stream;
+    try{stream=new Blob([compressed]).stream().pipeThrough(new DecompressionStream('deflate-raw'));}
+    catch{throw Error('当前浏览器不支持 ZIP 所需的 deflate-raw 解压');}
+    const reader=stream.getReader(),parts=[];let length=0;
+    try{while(true){const {done,value}=await reader.read();if(done)break;length+=value.length;
+        if(length>max||length>item.size){await reader.cancel();throw Error('ZIP 解压结果超过目录声明的大小或 32 MiB 上限');}parts.push(value);}}
+    catch(error){throw Error(`ZIP 解压失败：${error.message}`);}
+    result=new Uint8Array(length);let cursor=0;for(const part of parts){result.set(part,cursor);cursor+=part.length;}
+  }
+  if(result.length!==item.size||crc32(result)!==item.crc) throw Error('ZIP 成员大小或 CRC32 校验失败，文件可能损坏');
+  return result;
 }
 export async function inspect(file) {
   const head=await bytesAt(file,0,Math.min(64,file.size));

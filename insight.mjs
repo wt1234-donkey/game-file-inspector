@@ -22,6 +22,8 @@ export function clueProvenance(clue, fileKind='unknown') {
   if (fileKind==='pe' && clue.region?.startsWith('资源 ')) return 'PE 资源中的字符串；未经过剧本解析';
   if (fileKind==='pe') return 'EXE 数据区候选字符串；未经过剧本解析';
   if (fileKind==='afs') return 'AFS 成员原始字节扫描；未经过剧本解析';
+  if (fileKind==='zip' && clue.memberIndex!=null) return 'ZIP 解压成员内偏移；未经过剧本解析';
+  if (fileKind==='zip') return 'ZIP 文件原始字节偏移；未经过剧本解析';
   return '原始字节扫描；未经过格式解析';
 }
 
