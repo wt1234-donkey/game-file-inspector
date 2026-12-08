@@ -1,7 +1,8 @@
 import {inspect,bytesAt,signatureType,afsMember,bestDecode,decodeText,repairMojibake,scanRegion} from './reader.mjs';
+import {classifyClue,clueCategories} from './clues.mjs';
 
 const $ = id => document.getElementById(id);
-const state = {files:[], current:null, selectedMember:null, page:0, filter:'', scanAbort:null, audioUrl:null};
+const state = {files:[], current:null, selectedMember:null, page:0, filter:'', scanAbort:null, scanClues:[], audioUrl:null};
 const MiB = 1024 * 1024;
 const formatSize = n => n >= MiB ? `${(n/MiB).toFixed(1)} MiB` : n >= 1024 ? `${(n/1024).toFixed(1)} KiB` : `${n} B`;
 const hex = n => n == null ? '—' : `0x${n.toString(16).toUpperCase()}`;
@@ -30,7 +31,7 @@ function selectTab(name){for(const b of document.querySelectorAll('.tab'))b.clas
 function releaseAudio(){if(state.audioUrl){URL.revokeObjectURL(state.audioUrl);state.audioUrl=null;}}
 async function selectFile(file){state.current={file, report:null};state.selectedMember=null;state.filter='';state.page=0;releaseAudio();
   $('welcome').hidden=true;$('detail').hidden=false;drawFiles();selectTab('structure');clear($('structurePanel')).append(node('p','muted','正在读取文件头和目录…'));
-  clear($('scanResults'));$('textOutput').value='';text('filename',file.name);text('fileMeta',formatSize(file.size));text('kindBadge','分析中');setNotice('只读取当前浏览器选择的文件，不发送到 GitHub 或其他服务器。');
+  state.scanClues=[];clear($('scanResults'));$('clueCategory').value='all';$('textOutput').value='';text('filename',file.name);text('fileMeta',formatSize(file.size));text('kindBadge','分析中');setNotice('只读取当前浏览器选择的文件，不发送到 GitHub 或其他服务器。');
   try {const report=await inspect(file);if(state.current?.file!==file)return;state.current.report=report;renderReport();}
   catch(error){if(state.current?.file!==file)return;text('kindBadge','无法解析');clear($('structurePanel')).append(node('p','warn',error.message));setNotice('文件头或目录无法解析；可试试「可读字符串」或「文本与乱码」。',true);setRegions();}
 }
@@ -107,10 +108,22 @@ async function previewText(){const f=state.current?.file;if(!f)return;const item
     selectTab('text');
   }catch(error){text('textStatus',error.message);}
 }
+function renderClues(){const panel=clear($('scanResults')),selected=$('clueCategory').value;
+  const grouped=new Map(clueCategories.map(([key])=>[key,[]]));
+  for(const clue of state.scanClues){const info=classifyClue(clue.text,clue.region);grouped.get(info.category).push({clue,info});}
+  for(const [key,label] of clueCategories){if(selected!=='all'&&selected!==key)continue;const entries=grouped.get(key);if(!entries.length)continue;
+    const group=node('section','clue-group');group.append(node('h4','clue-heading',`${label} · ${entries.length}`));
+    for(const {clue,info} of entries){const line=node('div','result-line clue-line');
+      line.append(node('code','clue-offset',hex(clue.offset)),node('span','clue-source',`${clue.region} · ${clue.encoding}`),node('strong','clue-original',clue.text),node('span',`clue-translation${info.reliable?'':' uncertain'}`,`中文：${info.translation}`));group.append(line);
+    }
+    panel.append(group);
+  }
+  if(!panel.children.length)panel.append(node('p','subtle','该分类没有找到线索。'));
+}
 async function startScan(){const entry=state.current;if(!entry)return;const f=entry.file,r=entry.report,region=$('scanRegion').value;
   const minChars=Number($('minChars').value);if(!Number.isInteger(minChars)||minChars<3||minChars>100){text('scanStatus','最短长度须在 3–100 之间');return;}
   const abort=new AbortController();state.scanAbort=abort;$('scanButton').disabled=true;$('cancelScan').hidden=false;
-  clear($('scanResults'));let areas=[];
+  state.scanClues=[];clear($('scanResults'));let areas=[];
   if(r?.kind==='pe'&&region==='default'){
     const textualTypes=new Set(['VERSION','STRING','MANIFEST','MENU','DIALOG','MESSAGETABLE']);
     areas=[...r.resources.filter(x=>textualTypes.has(x.type)&&x.offset!=null&&x.size>0).map(x=>({offset:x.offset,available:x.size,label:`资源 ${x.type}`})),
@@ -127,7 +140,10 @@ async function startScan(){const entry=state.current;if(!entry)return;const f=en
       const result=await scanRegion(f,area.offset,area.available,{minChars,max:r?.kind==='pe'&&region==='default'?Math.min(80,200-found.length):200-found.length,quality:r?.kind==='pe'&&region==='default'?'meaningful':'raw',signal:abort.signal,onProgress:(n,cap)=>text('scanStatus',`正在扫描 ${area.label}：${formatSize(n)} / ${formatSize(cap)}…`)});
       total+=Math.min(area.available,64*MiB);found.push(...result.found.map(x=>({...x,region:area.label})));
     }
-    for(const x of found){const line=node('div','result-line');line.append(node('code','',hex(x.offset)),node('span','',`${x.region} · ${x.encoding}`),node('span','',x.text));$('scanResults').append(line);}
+    state.scanClues=found;$('clueCategory').value='all';
+    const counts=new Map(clueCategories.map(([key])=>[key,0]));for(const x of found){const k=classifyClue(x.text,x.region).category;counts.set(k,counts.get(k)+1);}
+    for(const option of $('clueCategory').options)if(option.value!=='all')option.textContent=`${clueCategories.find(([k])=>k===option.value)[1]}（${counts.get(option.value)}）`;
+    renderClues();
     text('scanStatus',r?.kind==='pe'&&region==='default'
       ?`找到 ${found.length} 条候选文字线索；已跳过机器码、图标等二进制资源和高熵区段。${found.length?'这些多为程序自身的说明或函数名，不代表剧情。':'这个 EXE 中没有发现可信的明文句子；剧情可能位于其他数据文件。'}`
       :`原始扫描找到 ${found.length} 个字节片段；这些可能只是机器码或图片数据的偶然字符，不代表可读文本。`);
@@ -141,6 +157,7 @@ function init(){const open=()=>$('fileInput').click();$('chooseButton').addEvent
   $('dropzone').addEventListener('drop',e=>addFiles([...e.dataTransfer.files]));
   document.querySelectorAll('.tab').forEach(b=>b.addEventListener('click',()=>selectTab(b.dataset.tab)));
   $('previewButton').addEventListener('click',previewText);$('scanButton').addEventListener('click',startScan);$('cancelScan').addEventListener('click',()=>state.scanAbort?.abort());
+  $('clueCategory').addEventListener('change',renderClues);
   $('downloadText').addEventListener('click',()=>{const value=$('textOutput').value;if(!value){text('textStatus','没有可导出的文本');return;}downloadBlob(new Blob([value],{type:'text/plain;charset=utf-8'}),`${state.current?.file.name||'recovered'}.utf8.txt`);});
   $('repairButton').addEventListener('click',()=>{try{$('textOutput').value=repairMojibake($('textOutput').value,$('wrongEncoding').value,$('actualEncoding').value);text('textStatus','已逆转当前文字，请核对后导出 UTF-8。');}catch(error){text('textStatus',error.message);}});
 }
