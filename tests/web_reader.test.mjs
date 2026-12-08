@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {inspect,parseAFS,parsePE,afsMember,bestDecode,decodeText,repairMojibake,scanRegion,isLikelyText} from '../reader.mjs';
+import {inspect,parseAFS,parsePE,afsMember,zipMember,bestDecode,decodeText,repairMojibake,scanRegion,isLikelyText} from '../reader.mjs';
+import {deflateRawSync} from 'node:zlib';
 import {classifyClue,clueCategories} from '../clues.mjs';
 import {organizeClues,findReferencedFile,clueProvenance,cluesCSV} from '../insight.mjs';
 
@@ -31,6 +32,34 @@ function samplePE() {
   a.set(new TextEncoder().encode('OVERLAY-TEST'),0x400);
   return new File([a],'sample.exe');
 }
+function sampleZIP({method=8,flags=8,corrupt=false,claimedSize=null}={}) {
+  const name=new TextEncoder().encode('scenario/start.txt'),source=new TextEncoder().encode('Hello from a compressed scenario.');
+  const packed=method===8?new Uint8Array(deflateRawSync(source)):source;
+  const local=new Uint8Array(30+name.length+packed.length),lv=new DataView(local.buffer);
+  lv.setUint32(0,0x04034b50,true);lv.setUint16(6,flags,true);lv.setUint16(8,method,true);
+  lv.setUint16(26,name.length,true);local.set(name,30);local.set(packed,30+name.length);
+  let crc=0xffffffff;for(const b of source){crc^=b;for(let j=0;j<8;j++)crc=crc&1?(crc>>>1)^0xedb88320:crc>>>1;}crc=(crc^0xffffffff)>>>0;
+  const central=new Uint8Array(46+name.length),cv=new DataView(central.buffer);
+  cv.setUint32(0,0x02014b50,true);cv.setUint16(8,flags,true);cv.setUint16(10,method,true);
+  cv.setUint32(16,corrupt?crc^1:crc,true);cv.setUint32(20,packed.length,true);cv.setUint32(24,claimedSize??source.length,true);
+  cv.setUint16(28,name.length,true);central.set(name,46);
+  const end=new Uint8Array(22),ev=new DataView(end.buffer);
+  ev.setUint32(0,0x06054b50,true);ev.setUint16(8,1,true);ev.setUint16(10,1,true);
+  ev.setUint32(12,central.length,true);ev.setUint32(16,local.length,true);
+  return new File([local,central,end],'scenario.zip');
+}
+test('ZIP stored and Deflate entries are decoded and CRC checked, including data descriptor flag',async()=>{
+  for(const method of [0,8]){const file=sampleZIP({method}),report=await inspect(file);
+    assert.equal(report.kind,'zip');assert.equal(report.items[0].name,'scenario/start.txt');
+    assert.equal(new TextDecoder().decode(await zipMember(file,report.items[0])),'Hello from a compressed scenario.');
+  }
+  const bad=sampleZIP({corrupt:true});await assert.rejects(zipMember(bad,(await inspect(bad)).items[0]),/CRC32/);
+});
+test('ZIP encrypted and oversized members fail before extraction',async()=>{
+  const encrypted=sampleZIP({flags:1}),large=sampleZIP({claimedSize:33*1024*1024});
+  await assert.rejects(zipMember(encrypted,(await inspect(encrypted)).items[0]),/已加密/);
+  await assert.rejects(zipMember(large,(await inspect(large)).items[0]),/32 MiB/);
+});
 test('AFS index preserves names and true Ogg signature',async()=>{
   const f=sampleAFS(),r=await inspect(f);
   assert.equal(r.count,1);assert.equal(r.items[0].name,'BGM01.ADX');
