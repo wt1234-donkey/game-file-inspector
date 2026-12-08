@@ -121,6 +121,12 @@ export async function parsePE(file) {
         if (!safe(rv, target, 16)) continue;
         const dataRVA = u32(rv, target), size = u32(rv, target + 4), off = mapRVA(dataRVA, size), type = names[0];
         const entry = {type:resourceTypes[type] || type, name:names[1] ?? '', language:names[2] ?? '', offset:off, size, strings:[]};
+        if (type === 16 && off !== null && size <= 65536) {
+          const block = await bytesAt(file, off, size);
+          entry.strings = scanBuffer(block, off, 5, 100)
+            .filter(x => x.encoding === 'UTF-16LE' && /[A-Za-z]{4}/.test(x.text))
+            .map(x => ({id:'版本信息', text:x.text}));
+        }
         if (type === 6 && off !== null && size <= 65536) {
           const block = await bytesAt(file, off, size), bv = view(block);
           let cursor = 0;
@@ -136,12 +142,19 @@ export async function parsePE(file) {
     }
     await walk(0);
   } else if (resourceRVA) warnings.push('资源目录未映射、过大或不完整');
+  const fileReferences=[];
+  for (const section of sections.filter(s=>['.data','.rdata'].includes(s.name.toLowerCase())&&s.available)) {
+    const raw=await bytesAt(file,section.offset,Math.min(section.available,MiB));
+    for(const item of scanBuffer(raw,section.offset,6,2000)) {
+      if (/^[\w.-]+\.(?:hxp|hst|hsb|ini|txt|arc|afs|dat|pak|mes)$/i.test(item.text)) fileReferences.push(item.text);
+    }
+  }
   let overlay = null;
   if (end < file.size) {
     const size = file.size - end;
     overlay = {name:'[overlay]', offset:end, available:size, rawSize:size, entropy:entropy(await bytesAt(file,end,Math.min(size,65536)))};
   }
-  return {kind:'pe', machine:u16(v, pe + 4).toString(16), timestamp:u32(v, pe + 8), entryPoint:u32(v, opt + 16), sections, resources, overlay, warnings};
+  return {kind:'pe', machine:u16(v, pe + 4).toString(16), timestamp:u32(v, pe + 8), entryPoint:u32(v, opt + 16), sections, resources, overlay, warnings, fileReferences:[...new Set(fileReferences)]};
 }
 export async function parseZIP(file) {
   const tailSize = Math.min(file.size, 65557), tail = await bytesAt(file, file.size - tailSize, tailSize), tv = view(tail);
@@ -202,33 +215,43 @@ export function repairMojibake(text, wrong='windows-1252', actual='utf-8') {
   }
   return decodeText(new Uint8Array(bytes),actual);
 }
-export function scanBuffer(bytes, base=0, minChars=6, max=200) {
+export function isLikelyText(text) {
+  // A low entropy PE section can still be executable code, lookup tables or image bytes.
+  const letters=(text.match(/[A-Za-z]/g)||[]).length;
+  const ordinary=(text.match(/[A-Za-z0-9 \t._/\\:()<>="'?,;!\-]/g)||[]).length;
+  return text.length>=8 && /[A-Za-z]{4}/.test(text)
+    && letters/text.length>=0.38 && ordinary/text.length>=0.85
+    && !/[~{}|^$#@`]/.test(text)
+    && !/(.)\1{7,}/.test(text);
+}
+export function scanBuffer(bytes, base=0, minChars=6, max=200, quality='raw') {
   const results=[];
+  const keep=text=>quality==='raw'||isLikelyText(text);
   // Binary data is only a clue. Restrict automatic extraction to ASCII and UTF-16LE ASCII.
   const isAscii=b=>b>=32&&b<=126;
   for (let i=0; i<bytes.length&&results.length<max;) {
     if (!isAscii(bytes[i])) {i++;continue;}
     let j=i; while(j<bytes.length&&isAscii(bytes[j])&&j-i<8192)j++;
-    if (j-i>=minChars) results.push({offset:base+i,encoding:'ASCII',text:ascii(bytes.subarray(i,Math.min(j,i+500)))});
+    if (j-i>=minChars) {const text=ascii(bytes.subarray(i,Math.min(j,i+500)));if(keep(text))results.push({offset:base+i,encoding:'ASCII',text});}
     i=Math.max(j,i+1);
   }
   for (let i=0;i+minChars*2<=bytes.length&&results.length<max;i++) {
     if (!isAscii(bytes[i])||bytes[i+1]!==0) continue;
     let j=i;
     while(j+1<bytes.length&&isAscii(bytes[j])&&bytes[j+1]===0&&j-i<16384)j+=2;
-    if ((j-i)/2>=minChars) results.push({offset:base+i,encoding:'UTF-16LE',text:decoder('utf-16le').decode(bytes.subarray(i,Math.min(j,i+1000)))});
+    if ((j-i)/2>=minChars) {const text=decoder('utf-16le').decode(bytes.subarray(i,Math.min(j,i+1000)));if(keep(text))results.push({offset:base+i,encoding:'UTF-16LE',text});}
     i=j-1;
   }
   return results.sort((a,b)=>a.offset-b.offset).slice(0,max);
 }
-export async function scanRegion(file,start,length,{minChars=6,max=200,signal,onProgress}={}) {
+export async function scanRegion(file,start,length,{minChars=6,max=200,quality='raw',signal,onProgress}={}) {
   const cap=Math.min(length,64*MiB), chunkSize=MiB;
   const found=[], seen=new Set(); let carry=new Uint8Array();
   for(let p=0;p<cap&&found.length<max;p+=chunkSize) {
     if(signal?.aborted) throw Error('扫描已取消');
     const fresh=await bytesAt(file,start+p,Math.min(chunkSize,cap-p));
     const combined=new Uint8Array(carry.length+fresh.length);combined.set(carry);combined.set(fresh,carry.length);
-    for(const item of scanBuffer(combined,start+p-carry.length,minChars,max*2)) if(!seen.has(item.offset)) {
+    for(const item of scanBuffer(combined,start+p-carry.length,minChars,max*2,quality)) if(!seen.has(item.offset)) {
       found.push(item);seen.add(item.offset);if(found.length>=max)break;
     }
     carry=combined.slice(-256);

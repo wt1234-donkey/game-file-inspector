@@ -37,16 +37,16 @@ async function selectFile(file){state.current={file, report:null};state.selected
 function setRegions(){const select=clear($('scanRegion')), r=state.current?.report;
   const add=(value,label)=>{const o=node('option','',label);o.value=value;select.append(o);};
   if(r?.kind==='pe'){
-    add('default','自动扫描低熵区段（最多 64 MiB）');
-    for(let i=0;i<r.sections.length;i++)if(r.sections[i].available)add(`section:${i}`,`${r.sections[i].name} · ${formatSize(r.sections[i].available)} · 熵 ${r.sections[i].entropy}`);
-    if(r.overlay)add('overlay',`附加数据 · ${formatSize(r.overlay.available)} · 熵 ${r.overlay.entropy}`);
+    add('default','优先提取文字线索（跳过机器码）');
+    for(let i=0;i<r.sections.length;i++)if(r.sections[i].available)add(`section:${i}`,`原始扫描 ${r.sections[i].name} · ${formatSize(r.sections[i].available)} · 熵 ${r.sections[i].entropy}（可能全是噪声）`);
+    if(r.overlay)add('overlay',`原始扫描附加数据 · ${formatSize(r.overlay.available)} · 熵 ${r.overlay.entropy}`);
   }else if(r?.kind==='afs'){if(state.selectedMember)add('member','当前选中的 AFS 成员');add('file','文件开头（最多 64 MiB）');}
   else add('file','文件开头（最多 64 MiB）');
 }
 function renderReport(){const {file,report:r}=state.current;const labels={afs:'AFS 资源包',pe:'Windows EXE',zip:'ZIP 压缩包',text:'文本文件',ogg:'Ogg 音频',riff:'RIFF 文件',png:'PNG 图像',xp3:'XP3 游戏包',rpa:'Ren’Py 包',unity:'Unity 资源',unknown:'未知格式'};
   text('kindLabel',r.kind.toUpperCase()+' / FILE INSPECTION');text('kindBadge',labels[r.kind]||r.kind);
   text('fileMeta',`${formatSize(file.size)} · ${file.name}`);
-  setNotice(r.kind==='afs'?'AFS 只读取成员目录；选择成员时再读取其文件头。扩展名不一定代表实际格式。':r.kind==='pe'?'PE 结构只读解析；高熵区段可能无法直接提取文字。网页不会运行 EXE。':r.note||'文件仅在当前浏览器中读取，不会上传。');
+  setNotice(r.kind==='afs'?'AFS 只读取成员目录；选择成员时再读取其文件头。扩展名不一定代表实际格式。':r.kind==='pe'?'EXE 的机器码不是剧情文本。请先看版本资源和默认文字线索；如果文字存放在游戏数据包中，还需要导入对应文件。网页不会运行 EXE。':r.note||'文件仅在当前浏览器中读取，不会上传。');
   setRegions();const panel=clear($('structurePanel'));
   if(r.kind==='afs')renderAFS(panel,r);else if(r.kind==='pe')renderPE(panel,r);else if(r.kind==='zip')renderZIP(panel,r);else renderGeneric(panel,r);
 }
@@ -85,12 +85,13 @@ function playMember(item,box){releaseAudio();state.audioUrl=URL.createObjectURL(
 }
 function renderPE(panel,r){panel.append(block('PE 程序结构','区段的熵值是直接提取文字的参考值；高熵本身不能证明压缩或加密。'));
   panel.append(statGrid([['机器类型',`0x${r.machine.toUpperCase()}`],['区段',r.sections.length],['资源条目',r.resources.length],['附加数据',r.overlay?formatSize(r.overlay.available):'无']]));
+  if(r.fileReferences?.length){panel.append(node('h3','',`程序中出现的外部文件名（${r.fileReferences.length}）`));panel.append(node('p','subtle',`${r.fileReferences.join(' · ')}。这些是程序引用，不代表内容嵌入了 EXE；若想找游戏文字，请选择相应数据文件。`));}
   panel.append(node('h3','', '区段'));panel.append(makeTable(['名称','文件偏移','文件大小','虚拟地址','样本熵'],r.sections.map(s=>[s.name,hex(s.offset),formatSize(s.rawSize),hex(s.rva),String(s.entropy)])));
   if(r.overlay)panel.append(node('p','subtle',`附加数据：${hex(r.overlay.offset)} · ${formatSize(r.overlay.available)} · 样本熵 ${r.overlay.entropy}`));
   if(r.warnings.length)panel.append(node('p','warn',r.warnings.join('；')));
   panel.append(node('h3','',`Win32 资源（${r.resources.length}）`));
   panel.append(makeTable(['类型','名称','语言','大小','文件偏移'],r.resources.map(x=>[x.type,x.name,x.language,formatSize(x.size),hex(x.offset)])));
-  const strings=r.resources.flatMap(x=>x.strings||[]);if(strings.length){panel.append(node('h3','',`资源字符串（${strings.length}）`));for(const s of strings)panel.append(node('p','subtle',`${s.id}: ${s.text}`));}
+  const strings=r.resources.flatMap(x=>x.strings||[]);if(strings.length){panel.append(node('h3','',`资源中的文本（${strings.length}）`));for(const s of strings)panel.append(node('p','subtle',`${s.id}: ${s.text}`));}
 }
 function renderZIP(panel,r){panel.append(block('ZIP 目录',r.note));panel.append(statGrid([['成员数量',r.count],['目录读取','按需'],['解包','请用桌面版'],['原文件','保持不变']]));panel.append(makeTable(['序号','文件名','大小','压缩方法'],r.items.slice(0,2000).map(x=>[x.index,x.name,formatSize(x.size),x.method])));if(r.items.length>2000)panel.append(node('p','subtle','页面暂显示前 2000 项。'));}
 function renderGeneric(panel,r){panel.append(block('文件识别结果',r.note));panel.append(statGrid([['文件类型',r.kind.toUpperCase()],['大小',formatSize(state.current.file.size)],['文本预览','可尝试'],['原文件','保持不变']]));}
@@ -110,7 +111,12 @@ async function startScan(){const entry=state.current;if(!entry)return;const f=en
   const minChars=Number($('minChars').value);if(!Number.isInteger(minChars)||minChars<3||minChars>100){text('scanStatus','最短长度须在 3–100 之间');return;}
   const abort=new AbortController();state.scanAbort=abort;$('scanButton').disabled=true;$('cancelScan').hidden=false;
   clear($('scanResults'));let areas=[];
-  if(r?.kind==='pe'&&region==='default')areas=[...r.sections.filter(x=>x.available&&x.entropy<=7.85).map(x=>({...x,label:x.name})),...(r.overlay&&r.overlay.entropy<=7.85?[{...r.overlay,label:'[overlay]'}]:[])];
+  if(r?.kind==='pe'&&region==='default'){
+    const textualTypes=new Set(['VERSION','STRING','MANIFEST','MENU','DIALOG','MESSAGETABLE']);
+    areas=[...r.resources.filter(x=>textualTypes.has(x.type)&&x.offset!=null&&x.size>0).map(x=>({offset:x.offset,available:x.size,label:`资源 ${x.type}`})),
+      ...r.sections.filter(x=>x.available&&!['.text','.rsrc'].includes(x.name.toLowerCase())&&x.entropy<=7.85).sort((a,b)=>(a.name==='.data'?0:1)-(b.name==='.data'?0:1)).map(x=>({...x,label:x.name})),
+      ...(r.overlay&&r.overlay.entropy<=7.85?[{...r.overlay,label:'[overlay]'}]:[])];
+  }
   else if(region.startsWith('section:')){const x=r.sections[Number(region.split(':')[1])];areas=[{...x,label:x.name}];}
   else if(region==='overlay'&&r?.overlay)areas=[{...r.overlay,label:'[overlay]'}];
   else if(region==='member'&&state.selectedMember)areas=[{offset:state.selectedMember.offset,available:state.selectedMember.size,label:state.selectedMember.name||`成员 ${state.selectedMember.index}`}];
@@ -118,11 +124,13 @@ async function startScan(){const entry=state.current;if(!entry)return;const f=en
   if(!areas.length)text('scanStatus','没有可扫描的低熵区段；可手动选择具体区段查看原始线索。');
   let total=0,found=[];
   try {for(const area of areas){if(abort.signal.aborted)break;if(found.length>=200)break;
-      const result=await scanRegion(f,area.offset,area.available,{minChars,max:200-found.length,signal:abort.signal,onProgress:(n,cap)=>text('scanStatus',`正在扫描 ${area.label}：${formatSize(n)} / ${formatSize(cap)}…`)});
+      const result=await scanRegion(f,area.offset,area.available,{minChars,max:r?.kind==='pe'&&region==='default'?Math.min(80,200-found.length):200-found.length,quality:r?.kind==='pe'&&region==='default'?'meaningful':'raw',signal:abort.signal,onProgress:(n,cap)=>text('scanStatus',`正在扫描 ${area.label}：${formatSize(n)} / ${formatSize(cap)}…`)});
       total+=Math.min(area.available,64*MiB);found.push(...result.found.map(x=>({...x,region:area.label})));
     }
     for(const x of found){const line=node('div','result-line');line.append(node('code','',hex(x.offset)),node('span','',`${x.region} · ${x.encoding}`),node('span','',x.text));$('scanResults').append(line);}
-    text('scanStatus',`找到 ${found.length} 条线索；最多显示 200 条。${r?.kind==='pe'&&region==='default'?'高熵区段已跳过。':''}`);
+    text('scanStatus',r?.kind==='pe'&&region==='default'
+      ?`找到 ${found.length} 条候选文字线索；已跳过机器码、图标等二进制资源和高熵区段。${found.length?'这些多为程序自身的说明或函数名，不代表剧情。':'这个 EXE 中没有发现可信的明文句子；剧情可能位于其他数据文件。'}`
+      :`原始扫描找到 ${found.length} 个字节片段；这些可能只是机器码或图片数据的偶然字符，不代表可读文本。`);
   }catch(error){text('scanStatus',error.message);}finally{$('scanButton').disabled=false;$('cancelScan').hidden=true;state.scanAbort=null;}
 }
 function init(){const open=()=>$('fileInput').click();$('chooseButton').addEventListener('click',e=>{e.stopPropagation();open();});$('addButton').addEventListener('click',open);

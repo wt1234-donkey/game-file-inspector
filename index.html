@@ -28,10 +28,10 @@
         <div id="detail" hidden>
           <div class="file-heading"><div><p class="eyebrow" id="kindLabel">FILE OVERVIEW</p><h2 id="filename"></h2><p id="fileMeta" class="muted"></p></div><span id="kindBadge" class="badge"></span></div>
           <div id="notice" class="notice" role="status"></div>
-          <nav class="tabs" aria-label="分析页面"><button class="tab active" data-tab="structure" type="button">结构与目录</button><button class="tab" data-tab="strings" type="button">可读字符串</button><button class="tab" data-tab="text" type="button">文本与乱码</button></nav>
+          <nav class="tabs" aria-label="分析页面"><button class="tab active" data-tab="structure" type="button">结构与目录</button><button class="tab" data-tab="strings" type="button">文字线索</button><button class="tab" data-tab="text" type="button">文本与乱码</button></nav>
           <div id="structurePanel" class="panel"></div>
           <div id="stringsPanel" class="panel" hidden>
-            <div class="section-intro"><div><h3>扫描可读字符串</h3><p>显示字节偏移。二进制中的偶然字符可能是假线索；高熵区域默认跳过。</p></div></div>
+            <div class="section-intro"><div><h3>提取文字线索</h3><p>EXE 默认跳过机器码和图标，优先查看版本信息、文本资源和数据区。手动原始扫描仍可能显示无意义字节；编码转换不能把机器码变成剧情文本。</p></div></div>
             <div class="controls"><label>扫描区域 <select id="scanRegion"></select></label><label>最短长度 <input id="minChars" type="number" min="3" max="100" value="6"></label><button id="scanButton" class="primary small" type="button">开始扫描</button><button id="cancelScan" class="secondary small" type="button" hidden>取消</button></div>
             <div id="scanStatus" class="subtle"></div><div id="scanResults" class="results"></div>
           </div>
