@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {inspect,parseAFS,parsePE,afsMember,zipMember,bestDecode,decodeText,repairMojibake,scanRegion,isLikelyText} from '../reader.mjs';
+import {inspect,parseAFS,parsePE,afsMember,zipMember,bestDecode,rankDecodings,decodeText,repairMojibake,scanRegion,isLikelyText} from '../reader.mjs';
 import {deflateRawSync} from 'node:zlib';
 import {classifyClue,clueCategories} from '../clues.mjs';
 import {organizeClues,findReferencedFile,clueProvenance,cluesCSV} from '../insight.mjs';
@@ -79,6 +79,23 @@ test('strict text recovery',()=>{
   assert.equal(decodeText(raw,'utf-8'),'你好，世界');
   const broken=new TextDecoder('windows-1252').decode(raw);
   assert.equal(repairMojibake(broken,'windows-1252','utf-8'),'你好，世界');
+});
+test('CP932 dialogue outranks plausible GB18030 mojibake while Chinese stays GB18030',()=>{
+  const japanese=Uint8Array.from(Buffer.from('81758da193fa82cd82a282a293568b4382c582b782cb814294fc8de78141897782c591d282c182c482a282e982e681428176','hex'));
+  const chinese=Uint8Array.from(Buffer.from('d5e2cac7d2bbb8f6d3cecfb7bdc5b1bea3acbdc7c9abd5fdd4dacbb5bbb0a1a3c7ebbcecb2e9cec4b1beb1e0c2eba1a3','hex'));
+  assert.equal(bestDecode(japanese).encoding,'shift_jis');
+  assert.match(bestDecode(japanese).text,/今日はいい天気/);
+  assert.equal(bestDecode(chinese).encoding,'gb18030');
+  assert.match(bestDecode(chinese).text,/游戏脚本/);
+  assert.equal(rankDecodings(japanese.subarray(0,japanese.length-1))[0].encoding,'shift_jis');
+});
+test('UTF-16 without BOM and UTF-16BE with BOM preserve Japanese',()=>{
+  const little=Uint8Array.from(Buffer.from('0c307c5f73596f305a3063306830117b6330663044305f3002300d300a00216b6e30e56501307e305f301a4f48305f300230','hex'));
+  const big=new Uint8Array([0xfe,0xff,0x30,0x0c,0x5f,0x7c,0x59,0x73,0x30,0x6f]);
+  assert.equal(bestDecode(little).encoding,'utf-16le');
+  assert.match(bestDecode(little).text,/彼女はずっと/);
+  assert.equal(bestDecode(big).encoding,'utf-16be');
+  assert.equal(bestDecode(big).text,'「彼女は');
 });
 test('meaningful clues reject code and lookup-table fragments',async()=>{
   assert.equal(isLikelyText('D$4UUUPUUUQ'),false);
