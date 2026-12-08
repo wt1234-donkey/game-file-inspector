@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {inspect,parseAFS,parsePE,afsMember,bestDecode,decodeText,repairMojibake,scanRegion} from '../reader.mjs';
+import {inspect,parseAFS,parsePE,afsMember,bestDecode,decodeText,repairMojibake,scanRegion,isLikelyText} from '../reader.mjs';
 
 function sampleAFS() {
   const a=new Uint8Array(256),v=new DataView(a.buffer);
@@ -48,4 +48,12 @@ test('strict text recovery',()=>{
   assert.equal(decodeText(raw,'utf-8'),'你好，世界');
   const broken=new TextDecoder('windows-1252').decode(raw);
   assert.equal(repairMojibake(broken,'windows-1252','utf-8'),'你好，世界');
+});
+test('meaningful clues reject code and lookup-table fragments',async()=>{
+  assert.equal(isLikelyText('D$4UUUPUUUQ'),false);
+  assert.equal(isLikelyText('~{ywtsqonmlkkkkklmnoqstwy{~'),false);
+  assert.equal(isLikelyText('HIMAURI Script Engine Ver2.0'),true);
+  const f=new File([new TextEncoder().encode('D$4UUUPUUUQ\0HIMAURI Script Engine Ver2.0\0')],'sample.bin');
+  const found=(await scanRegion(f,0,f.size,{quality:'meaningful'})).found;
+  assert.deepEqual(found.map(x=>x.text),['HIMAURI Script Engine Ver2.0']);
 });
