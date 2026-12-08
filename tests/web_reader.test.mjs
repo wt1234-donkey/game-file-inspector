@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {inspect,parseAFS,parsePE,afsMember,bestDecode,decodeText,repairMojibake,scanRegion,isLikelyText} from '../reader.mjs';
+import {classifyClue,clueCategories} from '../clues.mjs';
 
 function sampleAFS() {
   const a=new Uint8Array(256),v=new DataView(a.buffer);
@@ -56,4 +57,12 @@ test('meaningful clues reject code and lookup-table fragments',async()=>{
   const f=new File([new TextEncoder().encode('D$4UUUPUUUQ\0HIMAURI Script Engine Ver2.0\0')],'sample.bin');
   const found=(await scanRegion(f,0,f.size,{quality:'meaningful'})).found;
   assert.deepEqual(found.map(x=>x.text),['HIMAURI Script Engine Ver2.0']);
+});
+test('offline clues retain originals and categorize without inventing translation',()=>{
+  assert.deepEqual(classifyClue('Matrilineal Family Class'),{category:'game',translation:'《女系家族》程序类名',reliable:true});
+  assert.deepEqual(classifyClue('acmStreamOpen'),{category:'media',translation:'打开音频转换流',reliable:true});
+  assert.equal(classifyClue('initial.hxp').category,'files');
+  assert.equal(classifyClue('GetLastError').translation,'获取上一次系统错误码');
+  assert.equal(classifyClue('unknownPrivateSymbol').reliable,false);
+  assert.equal(new Set(clueCategories.map(([key])=>key)).size,clueCategories.length);
 });
