@@ -1,5 +1,6 @@
 import {inspect,bytesAt,signatureType,afsMember,bestDecode,decodeText,repairMojibake,scanRegion} from './reader.mjs';
 import {classifyClue,clueCategories} from './clues.mjs';
+import {organizeClues,primaryClueCategories,findReferencedFile,clueProvenance,cluesCSV} from './insight.mjs';
 
 const $ = id => document.getElementById(id);
 const state = {files:[], current:null, selectedMember:null, page:0, filter:'', scanAbort:null, scanClues:[], audioUrl:null};
@@ -29,9 +30,9 @@ function selectTab(name){for(const b of document.querySelectorAll('.tab'))b.clas
   for(const tab of ['structure','strings','text'])$(tab+'Panel').hidden=tab!==name;
 }
 function releaseAudio(){if(state.audioUrl){URL.revokeObjectURL(state.audioUrl);state.audioUrl=null;}}
-async function selectFile(file){state.current={file, report:null};state.selectedMember=null;state.filter='';state.page=0;releaseAudio();
+async function selectFile(file){state.scanAbort?.abort();state.current={file, report:null};state.selectedMember=null;state.filter='';state.page=0;releaseAudio();
   $('welcome').hidden=true;$('detail').hidden=false;drawFiles();selectTab('structure');clear($('structurePanel')).append(node('p','muted','正在读取文件头和目录…'));
-  state.scanClues=[];clear($('scanResults'));$('clueCategory').value='all';$('textOutput').value='';text('filename',file.name);text('fileMeta',formatSize(file.size));text('kindBadge','分析中');setNotice('只读取当前浏览器选择的文件，不发送到 GitHub 或其他服务器。');
+  state.scanClues=[];clear($('scanResults'));clear($('hexOutput'));text('hexStatus','');$('clueCategory').value='all';$('textOutput').value='';text('filename',file.name);text('fileMeta',formatSize(file.size));text('kindBadge','分析中');setNotice('只读取当前浏览器选择的文件，不发送到 GitHub 或其他服务器。');
   try {const report=await inspect(file);if(state.current?.file!==file)return;state.current.report=report;renderReport();}
   catch(error){if(state.current?.file!==file)return;text('kindBadge','无法解析');clear($('structurePanel')).append(node('p','warn',error.message));setNotice('文件头或目录无法解析；可试试「可读字符串」或「文本与乱码」。',true);setRegions();}
 }
@@ -74,7 +75,31 @@ async function selectMember(item){state.selectedMember=item;releaseAudio();const
 function renderMember(slot,item){clear(slot);const box=node('div','member-box');box.append(node('h4','',`${item.index} · ${item.name||'未命名成员'}`));box.append(node('p','',`文件偏移 ${hex(item.offset)} · 大小 ${formatSize(item.size)} · 实际头部：${item.realType||'点击后识别'}`));
   const actions=node('div','controls');actions.append(button('另存原始成员','secondary small',()=>downloadMember(item)));
   if(item.realType==='Ogg 音频'||item.realType==='RIFF 音频/视频')actions.append(button('播放音频','secondary small',()=>playMember(item,box)));
-  actions.append(button('文本页预览','secondary small',()=>{selectTab('text');previewText();}));box.append(actions);slot.append(box);
+  actions.append(button('完整文本页预览','secondary small',()=>{selectTab('text');previewText();}));box.append(actions);
+  const preview=node('div','member-preview');preview.append(node('p','subtle','正在检查前 16 KiB 的候选文本…'));box.append(preview);slot.append(box);
+  previewMember(item,preview);
+}
+async function previewMember(item,preview){const file=state.current?.file;if(!file)return;
+  try{const bytes=await bytesAt(file,item.offset,Math.min(item.size,16384));
+    if(state.current?.file!==file||state.selectedMember!==item||!preview.isConnected)return;
+    clear(preview);const head=node('p','subtle',`前 ${formatSize(bytes.length)} 的只读预览 · ${item.realType||'未知格式'}`);preview.append(head);
+    if(item.realType==='Ogg 音频'||item.realType==='RIFF 音频/视频'||item.realType==='TIM2 纹理'){
+      preview.append(node('p','subtle','这是媒体字节，不能通过文字编码解出剧情。'));return;
+    }
+    const sample=readableSample(bytes);
+    if(sample){preview.append(node('p','subtle',`${sample.encoding} 候选文字（尚未解析为台词；请核对是否可读）`));preview.append(node('pre','member-text',sample.text.slice(0,3000)));}
+    else {preview.append(node('p','subtle','没有可靠的连续文本。可能是专有结构、压缩或加密数据，下面仅显示原始字节。'));
+      preview.append(node('pre','member-text',[...bytes.subarray(0,96)].map((b,i)=>`${b.toString(16).padStart(2,'0')}${i%16===15?'\n':' '}`).join('')));}
+  }catch(error){if(preview.isConnected)preview.replaceChildren(node('p','warn',error.message));}
+}
+function readableSample(bytes){if(bytes.length<8)return null;
+  const evenZero=bytes.filter((b,i)=>i%2===0&&b===0).length,oddZero=bytes.filter((b,i)=>i%2===1&&b===0).length;
+  const utf16=oddZero>bytes.length*.22&&evenZero<bytes.length*.07;
+  if(!utf16&&bytes.filter(b=>b===0).length>bytes.length*.025)return null;
+  try{const decoded=bestDecode(bytes),value=decoded.text.slice(0,3000),controls=[...value].filter(c=>c<' '&&!['\n','\r','\t'].includes(c)).length;
+    if(controls>value.length*.025||([...(value.matchAll(/\p{L}/gu))].length<4))return null;
+    return {encoding:decoded.encoding,text:value};
+  }catch{return null;}
 }
 function downloadBlob(blob,name){const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),60000);}
 function downloadMember(item){const file=state.current.file;const suffix=item.realType==='Ogg 音频'?'.ogg':item.realType==='RIFF 音频/视频'?'.wav':'';
@@ -86,7 +111,15 @@ function playMember(item,box){releaseAudio();state.audioUrl=URL.createObjectURL(
 }
 function renderPE(panel,r){panel.append(block('PE 程序结构','区段的熵值是直接提取文字的参考值；高熵本身不能证明压缩或加密。'));
   panel.append(statGrid([['机器类型',`0x${r.machine.toUpperCase()}`],['区段',r.sections.length],['资源条目',r.resources.length],['附加数据',r.overlay?formatSize(r.overlay.available):'无']]));
-  if(r.fileReferences?.length){panel.append(node('h3','',`程序中出现的外部文件名（${r.fileReferences.length}）`));panel.append(node('p','subtle',`${r.fileReferences.join(' · ')}。这些是程序引用，不代表内容嵌入了 EXE；若想找游戏文字，请选择相应数据文件。`));}
+  const engine=r.resources.flatMap(x=>x.strings||[]).map(x=>x.text).find(x=>/HIMAURI Script Engine/i.test(x));
+  if(engine)panel.append(node('p','engine-hint',`引擎线索：${engine}（来自版本资源）。这是识别依据，不代表已解出脚本。`));
+  if(r.fileReferences?.length){panel.append(node('h3','',`程序中出现的外部文件名（${r.fileReferences.length}）`));
+    panel.append(node('p','subtle','这些是程序引用，内容未必嵌在 EXE 内。导入同名数据文件后，可点击文件名继续查看。'));
+    const refs=node('div','reference-list');for(const name of r.fileReferences){const match=findReferencedFile(name,state.files),row=node('div','reference-row');
+      row.append(node('code','',name),node('span','',match?'已导入，可打开':'尚未导入'));
+      row.append(match?button('查看文件','secondary small',()=>selectFile(match)):button('选择数据文件','secondary small',()=>$('fileInput').click()));refs.append(row);
+    }panel.append(refs);
+  }
   panel.append(node('h3','', '区段'));panel.append(makeTable(['名称','文件偏移','文件大小','虚拟地址','样本熵'],r.sections.map(s=>[s.name,hex(s.offset),formatSize(s.rawSize),hex(s.rva),String(s.entropy)])));
   if(r.overlay)panel.append(node('p','subtle',`附加数据：${hex(r.overlay.offset)} · ${formatSize(r.overlay.available)} · 样本熵 ${r.overlay.entropy}`));
   if(r.warnings.length)panel.append(node('p','warn',r.warnings.join('；')));
@@ -101,24 +134,41 @@ async function previewText(){const f=state.current?.file;if(!f)return;const item
     if(state.current.report?.kind==='afs'&&item)bytes=await afsMember(f,item);
     else if(f.size<=32*MiB)bytes=await bytesAt(f,0,f.size);
     else throw Error('完整文本预览上限为 32 MiB；AFS 请先选择单个成员。');
+    if(state.current?.file!==f||state.selectedMember!==item)return;
+    if($('encoding').value==='auto'&&!readableSample(bytes.subarray(0,Math.min(16384,bytes.length)))){
+      $('textOutput').value='';text('textStatus','这段字节没有可靠的连续文本；可能是媒体、专有结构、压缩或加密数据。如确定它是明文，可手动指定编码再预览。');selectTab('text');return;
+    }
     let decoded;
     if($('encoding').value==='auto')decoded=bestDecode(bytes);
     else decoded={encoding:$('encoding').value,text:decodeText(bytes,$('encoding').value)};
-    $('textOutput').value=decoded.text.slice(0,200000);text('textStatus',`${decoded.encoding} · ${bytes.length.toLocaleString()} 字节${decoded.text.length>200000?' · 仅显示前 20 万字符':''}。请核对文字是否真实可读。`);
+    $('textOutput').value=decoded.text.slice(0,200000);text('textStatus',`${decoded.encoding} · ${bytes.length.toLocaleString()} 字节${decoded.text.length>200000?' · 仅显示前 20 万字符':''}。这是编码候选预览，尚未证明属于剧情或完成脚本解析。`);
     selectTab('text');
   }catch(error){text('textStatus',error.message);}
 }
 function renderClues(){const panel=clear($('scanResults')),selected=$('clueCategory').value;
-  const grouped=new Map(clueCategories.map(([key])=>[key,[]]));
-  for(const clue of state.scanClues){const info=classifyClue(clue.text,clue.region);grouped.get(info.category).push({clue,info});}
-  for(const [key,label] of clueCategories){if(selected!=='all'&&selected!==key)continue;const entries=grouped.get(key);if(!entries.length)continue;
-    const group=node('section','clue-group');group.append(node('h4','clue-heading',`${label} · ${entries.length}`));
+  const grouped=organizeClues(state.scanClues),quiet=new Set(['system','errors','metadata','other']);
+  const ordered=[...primaryClueCategories,...clueCategories.filter(([key])=>quiet.has(key))];
+  for(const [key,label] of ordered){if(selected!=='all'&&selected!==key)continue;const entries=grouped.get(key);if(!entries.length)continue;
+    const collapsed=selected==='all'&&quiet.has(key),group=node(collapsed?'details':'section','clue-group');
+    group.append(node(collapsed?'summary':'h4','clue-heading',`${label} · ${entries.length}${collapsed?'（技术线索，点击展开）':''}`));
     for(const {clue,info} of entries){const line=node('div','result-line clue-line');
-      line.append(node('code','clue-offset',hex(clue.offset)),node('span','clue-source',`${clue.region} · ${clue.encoding}`),node('strong','clue-original',clue.text),node('span',`clue-translation${info.reliable?'':' uncertain'}`,`中文：${info.translation}`));group.append(line);
+      const offset=button(hex(clue.offset),'clue-offset-link',()=>showHexContext(clue));offset.title='查看该偏移附近的原始字节';
+      line.append(offset,node('span','clue-source',`${clue.region} · ${clue.encoding}`),node('strong','clue-original',clue.text),node('span',`clue-translation${info.reliable?'':' uncertain'}`,`中文释义：${info.translation}`));
+      line.append(node('small','clue-provenance',clueProvenance(clue,state.current?.report?.kind)));
+      group.append(line);
     }
     panel.append(group);
   }
   if(!panel.children.length)panel.append(node('p','subtle','该分类没有找到线索。'));
+}
+async function showHexContext(clue){const file=state.current?.file;if(!file)return;
+  const start=Math.max(0,clue.offset-24),length=Math.min(96,file.size-start);
+  try{const bytes=await bytesAt(file,start,length);if(state.current?.file!==file)return;
+    const lines=[];for(let i=0;i<bytes.length;i+=16){const part=bytes.subarray(i,i+16);
+      lines.push(`${hex(start+i).padEnd(11)} ${[...part].map(x=>x.toString(16).padStart(2,'0')).join(' ').padEnd(47)}  ${[...part].map(x=>x>=32&&x<=126?String.fromCharCode(x):'.').join('')}`);
+    }text('hexStatus',`文件 ${file.name} · ${hex(clue.offset)} · ${clueProvenance(clue,state.current.report?.kind)}`);
+    text('hexOutput',lines.join('\n'));
+  }catch(error){text('hexStatus',error.message);}
 }
 async function startScan(){const entry=state.current;if(!entry)return;const f=entry.file,r=entry.report,region=$('scanRegion').value;
   const minChars=Number($('minChars').value);if(!Number.isInteger(minChars)||minChars<3||minChars>100){text('scanStatus','最短长度须在 3–100 之间');return;}
@@ -134,20 +184,21 @@ async function startScan(){const entry=state.current;if(!entry)return;const f=en
   else if(region==='overlay'&&r?.overlay)areas=[{...r.overlay,label:'[overlay]'}];
   else if(region==='member'&&state.selectedMember)areas=[{offset:state.selectedMember.offset,available:state.selectedMember.size,label:state.selectedMember.name||`成员 ${state.selectedMember.index}`}];
   else areas=[{offset:0,available:f.size,label:'文件开头'}];
-  if(!areas.length)text('scanStatus','没有可扫描的低熵区段；可手动选择具体区段查看原始线索。');
+  if(!areas.length){text('scanStatus','没有可扫描的低熵区段；可手动选择具体区段查看原始线索。');$('scanButton').disabled=false;$('cancelScan').hidden=true;state.scanAbort=null;return;}
   let total=0,found=[];
   try {for(const area of areas){if(abort.signal.aborted)break;if(found.length>=200)break;
       const result=await scanRegion(f,area.offset,area.available,{minChars,max:r?.kind==='pe'&&region==='default'?Math.min(80,200-found.length):200-found.length,quality:r?.kind==='pe'&&region==='default'?'meaningful':'raw',signal:abort.signal,onProgress:(n,cap)=>text('scanStatus',`正在扫描 ${area.label}：${formatSize(n)} / ${formatSize(cap)}…`)});
       total+=Math.min(area.available,64*MiB);found.push(...result.found.map(x=>({...x,region:area.label})));
     }
-    state.scanClues=found;$('clueCategory').value='all';
+    if(state.current!==entry)return;
+    state.scanClues=found.map(x=>({...x,fileName:f.name}));$('clueCategory').value='all';clear($('hexOutput'));text('hexStatus','点击线索的偏移可查看原始字节。');
     const counts=new Map(clueCategories.map(([key])=>[key,0]));for(const x of found){const k=classifyClue(x.text,x.region).category;counts.set(k,counts.get(k)+1);}
     for(const option of $('clueCategory').options)if(option.value!=='all')option.textContent=`${clueCategories.find(([k])=>k===option.value)[1]}（${counts.get(option.value)}）`;
     renderClues();
     text('scanStatus',r?.kind==='pe'&&region==='default'
       ?`找到 ${found.length} 条候选文字线索；已跳过机器码、图标等二进制资源和高熵区段。${found.length?'这些多为程序自身的说明或函数名，不代表剧情。':'这个 EXE 中没有发现可信的明文句子；剧情可能位于其他数据文件。'}`
       :`原始扫描找到 ${found.length} 个字节片段；这些可能只是机器码或图片数据的偶然字符，不代表可读文本。`);
-  }catch(error){text('scanStatus',error.message);}finally{$('scanButton').disabled=false;$('cancelScan').hidden=true;state.scanAbort=null;}
+  }catch(error){if(state.current===entry)text('scanStatus',error.message);}finally{$('scanButton').disabled=false;$('cancelScan').hidden=true;state.scanAbort=null;}
 }
 function init(){const open=()=>$('fileInput').click();$('chooseButton').addEventListener('click',e=>{e.stopPropagation();open();});$('addButton').addEventListener('click',open);
   $('dropzone').addEventListener('click',open);$('dropzone').addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();open();}});
@@ -158,6 +209,9 @@ function init(){const open=()=>$('fileInput').click();$('chooseButton').addEvent
   document.querySelectorAll('.tab').forEach(b=>b.addEventListener('click',()=>selectTab(b.dataset.tab)));
   $('previewButton').addEventListener('click',previewText);$('scanButton').addEventListener('click',startScan);$('cancelScan').addEventListener('click',()=>state.scanAbort?.abort());
   $('clueCategory').addEventListener('change',renderClues);
+  $('exportClues').addEventListener('click',()=>{if(!state.scanClues.length)return;
+    downloadBlob(new Blob([cluesCSV(state.scanClues,state.current?.report?.kind)],{type:'text/csv;charset=utf-8'}),`${state.current.file.name}.clues.csv`);
+  });
   $('downloadText').addEventListener('click',()=>{const value=$('textOutput').value;if(!value){text('textStatus','没有可导出的文本');return;}downloadBlob(new Blob([value],{type:'text/plain;charset=utf-8'}),`${state.current?.file.name||'recovered'}.utf8.txt`);});
   $('repairButton').addEventListener('click',()=>{try{$('textOutput').value=repairMojibake($('textOutput').value,$('wrongEncoding').value,$('actualEncoding').value);text('textStatus','已逆转当前文字，请核对后导出 UTF-8。');}catch(error){text('textStatus',error.message);}});
 }

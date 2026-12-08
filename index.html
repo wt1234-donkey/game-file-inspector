@@ -31,11 +31,12 @@
           <nav class="tabs" aria-label="分析页面"><button class="tab active" data-tab="structure" type="button">结构与目录</button><button class="tab" data-tab="strings" type="button">文字线索</button><button class="tab" data-tab="text" type="button">文本与乱码</button></nav>
           <div id="structurePanel" class="panel"></div>
           <div id="stringsPanel" class="panel" hidden>
-            <div class="section-intro"><div><h3>提取文字线索</h3><p>按用途分类，并在原文后显示离线中文释义。专有标识或未收录的函数会明确标注未确认。EXE 默认跳过机器码和图标；这些线索不等于剧情文本。</p></div></div>
+            <div class="section-intro"><div><h3>提取文字线索</h3><p>优先展示引擎、界面和文件线索；系统函数、运行库等技术项默认折叠。原文后显示离线中文释义及来源。原始字符串不等于已解析的剧情台词。</p></div></div>
             <div class="controls"><label>扫描区域 <select id="scanRegion"></select></label><label>最短长度 <input id="minChars" type="number" min="3" max="100" value="6"></label><button id="scanButton" class="primary small" type="button">开始扫描</button><button id="cancelScan" class="secondary small" type="button" hidden>取消</button></div>
             <div id="scanStatus" class="subtle"></div>
-            <div class="controls"><label>线索分类 <select id="clueCategory"><option value="all">全部分类</option><option value="game">游戏与引擎</option><option value="scene">界面与场景</option><option value="files">文件与配置</option><option value="media">音视频与输入</option><option value="system">系统函数与依赖</option><option value="errors">运行库与错误</option><option value="metadata">资源与元数据</option><option value="other">其他标识</option></select></label></div>
+            <div class="controls"><label>线索分类 <select id="clueCategory"><option value="all">全部分类</option><option value="game">游戏与引擎</option><option value="scene">界面与场景</option><option value="files">文件与配置</option><option value="media">音视频与输入</option><option value="system">系统函数与依赖</option><option value="errors">运行库与错误</option><option value="metadata">资源与元数据</option><option value="other">其他标识</option></select></label><button id="exportClues" class="secondary small" type="button">导出线索 CSV</button></div>
             <div id="scanResults" class="results"></div>
+            <div class="hex-context"><h4>原始字节核对</h4><p id="hexStatus" class="subtle">点击线索偏移，查看它在文件中的位置。</p><pre id="hexOutput" aria-live="polite"></pre></div>
           </div>
           <div id="textPanel" class="panel" hidden>
             <div class="section-intro"><div><h3>文本预览与编码</h3><p>选错编码产生的乱码可重新解码原始字节。已经被错误保存的文字可尝试下方逆转。</p></div></div>

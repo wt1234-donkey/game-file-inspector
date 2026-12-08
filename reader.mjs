@@ -37,6 +37,12 @@ export function signatureType(bytes) {
   const type = detect(bytes);
   if (type === 'ogg') return 'Ogg 音频';
   if (type === 'riff') return 'RIFF 音频/视频';
+  if (type === 'png') return 'PNG 图像';
+  if (type === 'afs') return 'AFS 资源包';
+  if (type === 'zip') return 'ZIP 压缩包';
+  if (type === 'pe') return 'Windows 程序';
+  if (type === 'xp3') return 'XP3 游戏包';
+  if (type === 'rpa') return 'Ren’Py 包';
   if (ascii(bytes.subarray(0, 16)).includes('\x7fTIM2')) return 'TIM2 纹理';
   return '未知/专有格式';
 }
@@ -146,7 +152,7 @@ export async function parsePE(file) {
   for (const section of sections.filter(s=>['.data','.rdata'].includes(s.name.toLowerCase())&&s.available)) {
     const raw=await bytesAt(file,section.offset,Math.min(section.available,MiB));
     for(const item of scanBuffer(raw,section.offset,6,2000)) {
-      if (/^[\w.-]+\.(?:hxp|hst|hsb|ini|txt|arc|afs|dat|pak|mes)$/i.test(item.text)) fileReferences.push(item.text);
+      if (/^[\w.-]+\.(?:hxp|hst|hsb|mfs|mfd|nff|ini|txt|arc|afs|dat|pak|mes|adx)$/i.test(item.text)) fileReferences.push(item.text);
     }
   }
   let overlay = null;
