@@ -1,0 +1,239 @@
+const MiB = 1024 * 1024;
+const MAX_ENTRIES = 100000;
+const resourceTypes = {1:'CURSOR',2:'BITMAP',3:'ICON',4:'MENU',5:'DIALOG',6:'STRING',7:'FONTDIR',8:'FONT',9:'ACCELERATOR',10:'RCDATA',11:'MESSAGETABLE',12:'GROUP_CURSOR',14:'GROUP_ICON',16:'VERSION',24:'MANIFEST'};
+const decoder = (name, fatal = false) => new TextDecoder(name, {fatal});
+const u16 = (v, o) => v.getUint16(o, true);
+const u32 = (v, o) => v.getUint32(o, true);
+const view = (bytes) => new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+const ascii = bytes => String.fromCharCode(...bytes);
+const safe = (v, o, n) => o >= 0 && n >= 0 && o + n <= v.byteLength;
+export async function bytesAt(file, start, size) {
+  if (start < 0 || size < 0 || start + size > file.size) throw Error('文件区域越界');
+  return new Uint8Array(await file.slice(start, start + size).arrayBuffer());
+}
+export function entropy(bytes) {
+  if (!bytes.length) return 0;
+  const counts = new Uint32Array(256);
+  for (const b of bytes) counts[b]++;
+  let value = 0;
+  for (const n of counts) if (n) { const p = n / bytes.length; value -= p * Math.log2(p); }
+  return Math.round(value * 1000) / 1000;
+}
+export function detect(bytes, filename = '') {
+  const lead = ascii(bytes.subarray(0, Math.min(8, bytes.length)));
+  if (lead.startsWith('AFS\0')) return 'afs';
+  if (lead.startsWith('MZ')) return 'pe';
+  if (lead.startsWith('PK\x03\x04')) return 'zip';
+  if (lead.startsWith('XP3\r\n')) return 'xp3';
+  if (lead.startsWith('RPA-')) return 'rpa';
+  if (lead.startsWith('UnityFS')) return 'unity';
+  if (lead.startsWith('OggS')) return 'ogg';
+  if (lead.startsWith('RIFF')) return 'riff';
+  if (lead.startsWith('\x89PNG')) return 'png';
+  if (/\.(txt|ks|tjs|rpy|json|xml|ini|cfg|csv|dir|md|log|srt|ass)$/i.test(filename)) return 'text';
+  return 'unknown';
+}
+export function signatureType(bytes) {
+  const type = detect(bytes);
+  if (type === 'ogg') return 'Ogg 音频';
+  if (type === 'riff') return 'RIFF 音频/视频';
+  if (ascii(bytes.subarray(0, 16)).includes('\x7fTIM2')) return 'TIM2 纹理';
+  return '未知/专有格式';
+}
+export async function parseAFS(file) {
+  const head = await bytesAt(file, 0, Math.min(file.size, 8));
+  if (head.length < 8 || detect(head) !== 'afs') throw Error('不是有效 AFS 文件');
+  const count = u32(view(head), 4);
+  if (count > MAX_ENTRIES || 16 + 8 * count > file.size) throw Error('AFS 目录大小无效');
+  const table = await bytesAt(file, 8, count * 8 + 8);
+  const tv = view(table);
+  const nameOffset = u32(tv, count * 8), nameSize = u32(tv, count * 8 + 4);
+  const hasNames = nameOffset > 0 && nameSize >= count * 48 && nameOffset + count * 48 <= file.size;
+  const names = hasNames ? await bytesAt(file, nameOffset, count * 48) : null;
+  const items = [];
+  for (let i = 0; i < count; i++) {
+    const offset = u32(tv, i * 8), size = u32(tv, i * 8 + 4);
+    if (offset < 8 + 8 * count || offset + size > file.size) throw Error(`AFS 成员 ${i} 越界`);
+    let name = '';
+    if (names) {
+      const raw = names.subarray(i * 48, i * 48 + 32);
+      const end = raw.indexOf(0);
+      name = decoder('shift_jis').decode(end < 0 ? raw : raw.subarray(0, end));
+    }
+    items.push({index:i, name, offset, size});
+  }
+  return {kind:'afs', count, named:hasNames, items, note:'按需读取目录和选中的成员；成员扩展名可能与真实格式不同。'};
+}
+export async function afsMember(file, item) {
+  if (item.size > 64 * MiB) throw Error('单个成员超过 64 MiB 网页读取上限');
+  return bytesAt(file, item.offset, item.size);
+}
+export async function parsePE(file) {
+  const head = await bytesAt(file, 0, Math.min(file.size, MiB));
+  const v = view(head);
+  if (!safe(v, 0x3c, 4)) throw Error('EXE 头不完整');
+  const pe = u32(v, 0x3c);
+  if (!safe(v, pe, 24) || ascii(head.subarray(pe, pe + 4)) !== 'PE\0\0') throw Error('没有有效的 PE 头');
+  const count = u16(v, pe + 6), opt = pe + 24, optSize = u16(v, pe + 20), table = opt + optSize;
+  if (count > 96 || !safe(v, table, count * 40)) throw Error('PE 节表超出读取上限');
+  const magic = u16(v, opt);
+  if (magic !== 0x10b && magic !== 0x20b) throw Error('暂不支持该 PE 可选头');
+  const dirs = opt + (magic === 0x20b ? 112 : 96);
+  const dirCount = u32(v, opt + (magic === 0x20b ? 108 : 92));
+  const resourceRVA = dirCount > 2 && safe(v, dirs + 16, 8) ? u32(v, dirs + 16) : 0;
+  const resourceSize = resourceRVA ? u32(v, dirs + 20) : 0;
+  const sections = [];
+  let end = table + count * 40;
+  for (let i = 0; i < count; i++) {
+    const p = table + i * 40;
+    const name = ascii(head.subarray(p, p + 8)).split('\0')[0];
+    const virtualSize = u32(v, p + 8), rva = u32(v, p + 12), rawSize = u32(v, p + 16), offset = u32(v, p + 20);
+    const available = offset ? Math.max(0, Math.min(rawSize, file.size - offset)) : 0;
+    if (offset && rawSize) end = Math.max(end, Math.min(file.size, offset + rawSize));
+    const sample = available ? await bytesAt(file, offset, Math.min(65536, available)) : new Uint8Array();
+    sections.push({name, rva, virtualSize, offset, rawSize, available, entropy:entropy(sample)});
+  }
+  const resources = [];
+  const warnings = [];
+  const section = sections.find(s => resourceRVA >= s.rva && resourceRVA < s.rva + s.available);
+  if (section && resourceSize && resourceSize <= 8 * MiB && resourceRVA - section.rva + resourceSize <= section.available) {
+    const baseOffset = section.offset + resourceRVA - section.rva;
+    const raw = await bytesAt(file, baseOffset, resourceSize), rv = view(raw), visited = new Set();
+    const ident = x => {
+      if (!(x & 0x80000000)) return x;
+      const p = x & 0x7fffffff;
+      if (!safe(rv, p, 2)) return '[无效名称]';
+      const len = u16(rv, p);
+      return len <= 256 && safe(rv, p + 2, len * 2) ? decoder('utf-16le').decode(raw.subarray(p + 2, p + 2 + len * 2)) : '[无效名称]';
+    };
+    const mapRVA = (rva, length) => {
+      const s = sections.find(x => rva >= x.rva && rva - x.rva + length <= x.available);
+      return s ? s.offset + rva - s.rva : null;
+    };
+    async function walk(rel, route = [], depth = 0) {
+      if (depth > 3 || visited.has(rel) || resources.length >= 2000 || !safe(rv, rel, 16)) return;
+      visited.add(rel);
+      const n = u16(rv, rel + 12) + u16(rv, rel + 14);
+      if (n > 2000 || !safe(rv, rel + 16, n * 8)) return;
+      for (let i = 0; i < n && resources.length < 2000; i++) {
+        const p = rel + 16 + i * 8, target = u32(rv, p + 4), names = [...route, ident(u32(rv, p))];
+        if (target & 0x80000000) { await walk(target & 0x7fffffff, names, depth + 1); continue; }
+        if (!safe(rv, target, 16)) continue;
+        const dataRVA = u32(rv, target), size = u32(rv, target + 4), off = mapRVA(dataRVA, size), type = names[0];
+        const entry = {type:resourceTypes[type] || type, name:names[1] ?? '', language:names[2] ?? '', offset:off, size, strings:[]};
+        if (type === 6 && off !== null && size <= 65536) {
+          const block = await bytesAt(file, off, size), bv = view(block);
+          let cursor = 0;
+          for (let slot = 0; slot < 16 && safe(bv, cursor, 2); slot++) {
+            const len = u16(bv, cursor); cursor += 2;
+            if (!safe(bv, cursor, len * 2)) break;
+            if (len) entry.strings.push({id:typeof names[1] === 'number' ? (names[1] - 1) * 16 + slot : slot, text:decoder('utf-16le').decode(block.subarray(cursor, cursor + len * 2))});
+            cursor += len * 2;
+          }
+        }
+        resources.push(entry);
+      }
+    }
+    await walk(0);
+  } else if (resourceRVA) warnings.push('资源目录未映射、过大或不完整');
+  let overlay = null;
+  if (end < file.size) {
+    const size = file.size - end;
+    overlay = {name:'[overlay]', offset:end, available:size, rawSize:size, entropy:entropy(await bytesAt(file,end,Math.min(size,65536)))};
+  }
+  return {kind:'pe', machine:u16(v, pe + 4).toString(16), timestamp:u32(v, pe + 8), entryPoint:u32(v, opt + 16), sections, resources, overlay, warnings};
+}
+export async function parseZIP(file) {
+  const tailSize = Math.min(file.size, 65557), tail = await bytesAt(file, file.size - tailSize, tailSize), tv = view(tail);
+  let eocd = -1;
+  for (let i = tail.length - 22; i >= 0; i--) if (u32(tv,i) === 0x06054b50) { eocd = i; break; }
+  if (eocd < 0) throw Error('ZIP 中央目录未找到');
+  const count = u16(tv,eocd+10), size = u32(tv,eocd+12), offset = u32(tv,eocd+16);
+  if (count > 10000 || size > 8 * MiB || offset + size > file.size) throw Error('ZIP 目录超出网页上限');
+  const raw = await bytesAt(file,offset,size), v=view(raw), items=[];
+  let p=0;
+  for (let i=0; i<count; i++) {
+    if (!safe(v,p,46) || u32(v,p)!==0x02014b50) throw Error('ZIP 目录损坏');
+    const nameLen=u16(v,p+28), extra=u16(v,p+30), comment=u16(v,p+32);
+    if (!safe(v,p+46,nameLen+extra+comment)) throw Error('ZIP 文件名越界');
+    const utf8=(u16(v,p+8)&0x800)!==0;
+    const name=decoder(utf8?'utf-8':'windows-1252').decode(raw.subarray(p+46,p+46+nameLen));
+    items.push({index:i,name,offset:u32(v,p+42),size:u32(v,p+24),packed:u32(v,p+20),method:u16(v,p+10)});
+    p+=46+nameLen+extra+comment;
+  }
+  return {kind:'zip',count,items,note:'仅列目录；部分旧 ZIP 文件名编码可能需要在桌面版核对。'};
+}
+export async function inspect(file) {
+  const head=await bytesAt(file,0,Math.min(64,file.size));
+  const kind=detect(head,file.name);
+  if (kind==='afs') return parseAFS(file);
+  if (kind==='pe') return parsePE(file);
+  if (kind==='zip') return parseZIP(file);
+  return {kind, note:({xp3:'XP3：已识别，暂不解包',rpa:'RPA：已识别，暂不解包',unity:'UnityFS：已识别，暂不解包',text:'文本文件：使用「文本」页预览和转换编码'})[kind] || '可尝试扫描可读字符串或手动预览文本。'};
+}
+export function decodeText(bytes, encoding='utf-8') { return decoder(encoding, true).decode(bytes); }
+export function bestDecode(bytes) {
+  if (bytes[0]===0xef&&bytes[1]===0xbb&&bytes[2]===0xbf) return {encoding:'utf-8',text:decodeText(bytes,'utf-8')};
+  if (bytes[0]===0xff&&bytes[1]===0xfe) return {encoding:'utf-16le',text:decodeText(bytes,'utf-16le')};
+  const choices=['utf-8','shift_jis','gb18030','big5','euc-kr','utf-16le'];
+  const candidate=[];
+  for (const encoding of choices) {
+    try {
+      const text=decodeText(bytes,encoding);
+      const controls=[...text].filter(c=>c<' ' && !'\r\n\t'.includes(c)).length;
+      const privateChars=[...text].filter(c=>c>='\ue000'&&c<='\uf8ff').length;
+      const cjk=[...text].filter(c=>/[\u3040-\u30ff\u3400-\u9fff]/u.test(c)).length;
+      const score=(encoding==='utf-8'?10:0)+cjk*0.05-controls*10-privateChars*5;
+      candidate.push({encoding,text,score});
+    } catch { /* strict decode failed */ }
+  }
+  if (!candidate.length) throw Error('无法无损自动解码，请手动指定编码');
+  candidate.sort((a,b)=>b.score-a.score);
+  return candidate[0];
+}
+export function repairMojibake(text, wrong='windows-1252', actual='utf-8') {
+  const extra='€\u0081‚ƒ„…†‡ˆ‰Š‹Œ\u008dŽ\u008f\u0090‘’“”•–—˜™š›œ\u009džŸ';
+  const bytes=[];
+  for (const c of text) {
+    const cp=c.codePointAt(0);
+    if (cp<=255 && !(wrong==='windows-1252' && cp>=128 && cp<160)) bytes.push(cp);
+    else if (wrong==='windows-1252' && extra.includes(c)) bytes.push(extra.indexOf(c)+128);
+    else throw Error('文字不能按误用编码还原为原字节；可能已发生替换或丢失');
+  }
+  return decodeText(new Uint8Array(bytes),actual);
+}
+export function scanBuffer(bytes, base=0, minChars=6, max=200) {
+  const results=[];
+  // Binary data is only a clue. Restrict automatic extraction to ASCII and UTF-16LE ASCII.
+  const isAscii=b=>b>=32&&b<=126;
+  for (let i=0; i<bytes.length&&results.length<max;) {
+    if (!isAscii(bytes[i])) {i++;continue;}
+    let j=i; while(j<bytes.length&&isAscii(bytes[j])&&j-i<8192)j++;
+    if (j-i>=minChars) results.push({offset:base+i,encoding:'ASCII',text:ascii(bytes.subarray(i,Math.min(j,i+500)))});
+    i=Math.max(j,i+1);
+  }
+  for (let i=0;i+minChars*2<=bytes.length&&results.length<max;i++) {
+    if (!isAscii(bytes[i])||bytes[i+1]!==0) continue;
+    let j=i;
+    while(j+1<bytes.length&&isAscii(bytes[j])&&bytes[j+1]===0&&j-i<16384)j+=2;
+    if ((j-i)/2>=minChars) results.push({offset:base+i,encoding:'UTF-16LE',text:decoder('utf-16le').decode(bytes.subarray(i,Math.min(j,i+1000)))});
+    i=j-1;
+  }
+  return results.sort((a,b)=>a.offset-b.offset).slice(0,max);
+}
+export async function scanRegion(file,start,length,{minChars=6,max=200,signal,onProgress}={}) {
+  const cap=Math.min(length,64*MiB), chunkSize=MiB;
+  const found=[], seen=new Set(); let carry=new Uint8Array();
+  for(let p=0;p<cap&&found.length<max;p+=chunkSize) {
+    if(signal?.aborted) throw Error('扫描已取消');
+    const fresh=await bytesAt(file,start+p,Math.min(chunkSize,cap-p));
+    const combined=new Uint8Array(carry.length+fresh.length);combined.set(carry);combined.set(fresh,carry.length);
+    for(const item of scanBuffer(combined,start+p-carry.length,minChars,max*2)) if(!seen.has(item.offset)) {
+      found.push(item);seen.add(item.offset);if(found.length>=max)break;
+    }
+    carry=combined.slice(-256);
+    onProgress?.(Math.min(cap,p+fresh.length),cap);
+    await new Promise(resolve=>setTimeout(resolve,0));
+  }
+  return {found,truncated:length>cap||found.length>=max,scanned:cap};
+}

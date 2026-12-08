@@ -1,0 +1,139 @@
+import {inspect,bytesAt,signatureType,afsMember,bestDecode,decodeText,repairMojibake,scanRegion} from './reader.mjs';
+
+const $ = id => document.getElementById(id);
+const state = {files:[], current:null, selectedMember:null, page:0, filter:'', scanAbort:null, audioUrl:null};
+const MiB = 1024 * 1024;
+const formatSize = n => n >= MiB ? `${(n/MiB).toFixed(1)} MiB` : n >= 1024 ? `${(n/1024).toFixed(1)} KiB` : `${n} B`;
+const hex = n => n == null ? '—' : `0x${n.toString(16).toUpperCase()}`;
+function node(tag, className='', text='') { const e=document.createElement(tag); if(className)e.className=className; e.textContent=String(text); return e; }
+function clear(e) { e.replaceChildren(); return e; }
+function button(label, cls, action) { const b=node('button',cls,label); b.type='button'; b.addEventListener('click',action); return b; }
+function text(el,value) { $(el).textContent=String(value); }
+function block(title,description='') { const wrap=node('div','section-intro'), copy=node('div'); copy.append(node('h3','',title),node('p','',description)); wrap.append(copy); return wrap; }
+function statGrid(pairs) { const grid=node('div','stat-grid'); for(const [label,value] of pairs){const card=node('div','stat');card.append(node('label','',label),node('strong','',value));grid.append(card);} return grid; }
+function makeTable(headers, rows, onClick) {
+  const wrap=node('div','table-wrap'), table=node('table','data-table'), thead=node('thead'), tr=node('tr');
+  for(const h of headers)tr.append(node('th','',h)); thead.append(tr);table.append(thead);
+  const tbody=node('tbody');for(const [i,values] of rows.entries()){const row=node('tr');for(const value of values)row.append(node('td','',value)); if(onClick)row.addEventListener('click',()=>onClick(i));tbody.append(row);}table.append(tbody);wrap.append(table);return wrap;
+}
+function setNotice(message,error=false) { const e=$('notice');e.textContent=message;e.style.borderColor=error?'#e9a78e':'#84a9ff'; }
+function addFiles(files) {
+  for(const file of files){if(!file||state.files.includes(file))continue;state.files.push(file);}
+  drawFiles();if(files.length)selectFile(files[0]);
+}
+function drawFiles(){const box=clear($('files'));if(!state.files.length){box.append(node('div','empty-side','还没有选择文件'));return;}
+  for(const file of state.files){const item=button('',`file-item${file===state.current?.file?' selected':''}`,()=>selectFile(file)); const extension=file.name.split('.').at(-1).slice(0,3).toUpperCase(); const label=node('span');label.append(node('strong','',file.name),node('small','',formatSize(file.size)));item.append(node('span','file-symbol',extension),label);box.append(item);}
+}
+function selectTab(name){for(const b of document.querySelectorAll('.tab'))b.classList.toggle('active',b.dataset.tab===name);
+  for(const tab of ['structure','strings','text'])$(tab+'Panel').hidden=tab!==name;
+}
+function releaseAudio(){if(state.audioUrl){URL.revokeObjectURL(state.audioUrl);state.audioUrl=null;}}
+async function selectFile(file){state.current={file, report:null};state.selectedMember=null;state.filter='';state.page=0;releaseAudio();
+  $('welcome').hidden=true;$('detail').hidden=false;drawFiles();selectTab('structure');clear($('structurePanel')).append(node('p','muted','正在读取文件头和目录…'));
+  clear($('scanResults'));$('textOutput').value='';text('filename',file.name);text('fileMeta',formatSize(file.size));text('kindBadge','分析中');setNotice('只读取当前浏览器选择的文件，不发送到 GitHub 或其他服务器。');
+  try {const report=await inspect(file);if(state.current?.file!==file)return;state.current.report=report;renderReport();}
+  catch(error){if(state.current?.file!==file)return;text('kindBadge','无法解析');clear($('structurePanel')).append(node('p','warn',error.message));setNotice('文件头或目录无法解析；可试试「可读字符串」或「文本与乱码」。',true);setRegions();}
+}
+function setRegions(){const select=clear($('scanRegion')), r=state.current?.report;
+  const add=(value,label)=>{const o=node('option','',label);o.value=value;select.append(o);};
+  if(r?.kind==='pe'){
+    add('default','自动扫描低熵区段（最多 64 MiB）');
+    for(let i=0;i<r.sections.length;i++)if(r.sections[i].available)add(`section:${i}`,`${r.sections[i].name} · ${formatSize(r.sections[i].available)} · 熵 ${r.sections[i].entropy}`);
+    if(r.overlay)add('overlay',`附加数据 · ${formatSize(r.overlay.available)} · 熵 ${r.overlay.entropy}`);
+  }else if(r?.kind==='afs'){if(state.selectedMember)add('member','当前选中的 AFS 成员');add('file','文件开头（最多 64 MiB）');}
+  else add('file','文件开头（最多 64 MiB）');
+}
+function renderReport(){const {file,report:r}=state.current;const labels={afs:'AFS 资源包',pe:'Windows EXE',zip:'ZIP 压缩包',text:'文本文件',ogg:'Ogg 音频',riff:'RIFF 文件',png:'PNG 图像',xp3:'XP3 游戏包',rpa:'Ren’Py 包',unity:'Unity 资源',unknown:'未知格式'};
+  text('kindLabel',r.kind.toUpperCase()+' / FILE INSPECTION');text('kindBadge',labels[r.kind]||r.kind);
+  text('fileMeta',`${formatSize(file.size)} · ${file.name}`);
+  setNotice(r.kind==='afs'?'AFS 只读取成员目录；选择成员时再读取其文件头。扩展名不一定代表实际格式。':r.kind==='pe'?'PE 结构只读解析；高熵区段可能无法直接提取文字。网页不会运行 EXE。':r.note||'文件仅在当前浏览器中读取，不会上传。');
+  setRegions();const panel=clear($('structurePanel'));
+  if(r.kind==='afs')renderAFS(panel,r);else if(r.kind==='pe')renderPE(panel,r);else if(r.kind==='zip')renderZIP(panel,r);else renderGeneric(panel,r);
+}
+function renderAFS(panel,r){clear(panel);panel.append(block('资源包目录',r.named?'读取到内置文件名；点击成员查看文件头、预览或另存。':'这个包没有内置名称表，仍可按索引读取成员。'));
+  panel.append(statGrid([['成员数量',r.count.toLocaleString()],['内置文件名',r.named?'有':'无'],['目录读取','按需'],['原文件','保持不变']]));
+  const tools=node('div','controls'), search=node('input');search.type='search';search.placeholder='按成员名或序号筛选';search.value=state.filter;
+  search.addEventListener('input',()=>{state.filter=search.value.trim().toLowerCase();state.page=0;renderAFS(state.current?.report===r?$('structurePanel'):panel,r);const next=$('structurePanel').querySelector('input[type=search]');next?.focus();next?.setSelectionRange(search.selectionStart,search.selectionStart);});
+  tools.append(search);panel.append(tools);
+  const filtered=r.items.filter(item=>!state.filter||item.name.toLowerCase().includes(state.filter)||String(item.index).includes(state.filter));
+  const pageSize=25,pages=Math.max(1,Math.ceil(filtered.length/pageSize));state.page=Math.min(state.page,pages-1);
+  const items=filtered.slice(state.page*pageSize,(state.page+1)*pageSize);
+  const rows=items.map(x=>[String(x.index),x.name||`成员 ${x.index}`,formatSize(x.size),hex(x.offset)]);
+  panel.append(makeTable(['序号','成员名','大小','文件偏移'],rows,i=>selectMember(items[i])));
+  const pagination=node('div','pagination');pagination.append(node('span','',`显示 ${filtered.length?state.page*pageSize+1:0}–${Math.min(filtered.length,(state.page+1)*pageSize)} / ${filtered.length.toLocaleString()}`));
+  const prev=button('上一页','',()=>{state.page--;renderAFS($('structurePanel'),r);}), next=button('下一页','',()=>{state.page++;renderAFS($('structurePanel'),r);});prev.disabled=state.page===0;next.disabled=state.page>=pages-1;pagination.append(prev,next);panel.append(pagination);
+  const slot=node('div');slot.id='memberSlot';panel.append(slot);
+  if(state.selectedMember && r.items[state.selectedMember.index]===state.selectedMember)renderMember(slot,state.selectedMember);
+}
+async function selectMember(item){state.selectedMember=item;releaseAudio();const slot=$('memberSlot');clear(slot).append(node('p','muted','正在读取成员文件头…'));setRegions();
+  const file=state.current.file;
+  try {const bytes=await bytesAt(file,item.offset,Math.min(item.size,32));if(state.current.file!==file||state.selectedMember!==item)return;item.realType=signatureType(bytes);renderMember(slot,item);}
+  catch(error){clear(slot).append(node('p','warn',error.message));}
+}
+function renderMember(slot,item){clear(slot);const box=node('div','member-box');box.append(node('h4','',`${item.index} · ${item.name||'未命名成员'}`));box.append(node('p','',`文件偏移 ${hex(item.offset)} · 大小 ${formatSize(item.size)} · 实际头部：${item.realType||'点击后识别'}`));
+  const actions=node('div','controls');actions.append(button('另存原始成员','secondary small',()=>downloadMember(item)));
+  if(item.realType==='Ogg 音频'||item.realType==='RIFF 音频/视频')actions.append(button('播放音频','secondary small',()=>playMember(item,box)));
+  actions.append(button('文本页预览','secondary small',()=>{selectTab('text');previewText();}));box.append(actions);slot.append(box);
+}
+function downloadBlob(blob,name){const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),60000);}
+function downloadMember(item){const file=state.current.file;const suffix=item.realType==='Ogg 音频'?'.ogg':item.realType==='RIFF 音频/视频'?'.wav':'';
+  const original=(item.name||`member_${item.index}`).replace(/[\\/:*?"<>|]/g,'_');const filename=suffix?original.replace(/\.[^.]+$/,suffix):original;
+  downloadBlob(file.slice(item.offset,item.offset+item.size),filename);
+}
+function playMember(item,box){releaseAudio();state.audioUrl=URL.createObjectURL(state.current.file.slice(item.offset,item.offset+item.size,item.realType==='Ogg 音频'?'audio/ogg':'audio/wav'));
+  box.querySelector('audio')?.remove();const player=document.createElement('audio');player.controls=true;player.src=state.audioUrl;box.append(player);player.play().catch(()=>{});
+}
+function renderPE(panel,r){panel.append(block('PE 程序结构','区段的熵值是直接提取文字的参考值；高熵本身不能证明压缩或加密。'));
+  panel.append(statGrid([['机器类型',`0x${r.machine.toUpperCase()}`],['区段',r.sections.length],['资源条目',r.resources.length],['附加数据',r.overlay?formatSize(r.overlay.available):'无']]));
+  panel.append(node('h3','', '区段'));panel.append(makeTable(['名称','文件偏移','文件大小','虚拟地址','样本熵'],r.sections.map(s=>[s.name,hex(s.offset),formatSize(s.rawSize),hex(s.rva),String(s.entropy)])));
+  if(r.overlay)panel.append(node('p','subtle',`附加数据：${hex(r.overlay.offset)} · ${formatSize(r.overlay.available)} · 样本熵 ${r.overlay.entropy}`));
+  if(r.warnings.length)panel.append(node('p','warn',r.warnings.join('；')));
+  panel.append(node('h3','',`Win32 资源（${r.resources.length}）`));
+  panel.append(makeTable(['类型','名称','语言','大小','文件偏移'],r.resources.map(x=>[x.type,x.name,x.language,formatSize(x.size),hex(x.offset)])));
+  const strings=r.resources.flatMap(x=>x.strings||[]);if(strings.length){panel.append(node('h3','',`资源字符串（${strings.length}）`));for(const s of strings)panel.append(node('p','subtle',`${s.id}: ${s.text}`));}
+}
+function renderZIP(panel,r){panel.append(block('ZIP 目录',r.note));panel.append(statGrid([['成员数量',r.count],['目录读取','按需'],['解包','请用桌面版'],['原文件','保持不变']]));panel.append(makeTable(['序号','文件名','大小','压缩方法'],r.items.slice(0,2000).map(x=>[x.index,x.name,formatSize(x.size),x.method])));if(r.items.length>2000)panel.append(node('p','subtle','页面暂显示前 2000 项。'));}
+function renderGeneric(panel,r){panel.append(block('文件识别结果',r.note));panel.append(statGrid([['文件类型',r.kind.toUpperCase()],['大小',formatSize(state.current.file.size)],['文本预览','可尝试'],['原文件','保持不变']]));}
+async function previewText(){const f=state.current?.file;if(!f)return;const item=state.selectedMember;
+  try {let bytes;
+    if(state.current.report?.kind==='afs'&&item)bytes=await afsMember(f,item);
+    else if(f.size<=32*MiB)bytes=await bytesAt(f,0,f.size);
+    else throw Error('完整文本预览上限为 32 MiB；AFS 请先选择单个成员。');
+    let decoded;
+    if($('encoding').value==='auto')decoded=bestDecode(bytes);
+    else decoded={encoding:$('encoding').value,text:decodeText(bytes,$('encoding').value)};
+    $('textOutput').value=decoded.text.slice(0,200000);text('textStatus',`${decoded.encoding} · ${bytes.length.toLocaleString()} 字节${decoded.text.length>200000?' · 仅显示前 20 万字符':''}。请核对文字是否真实可读。`);
+    selectTab('text');
+  }catch(error){text('textStatus',error.message);}
+}
+async function startScan(){const entry=state.current;if(!entry)return;const f=entry.file,r=entry.report,region=$('scanRegion').value;
+  const minChars=Number($('minChars').value);if(!Number.isInteger(minChars)||minChars<3||minChars>100){text('scanStatus','最短长度须在 3–100 之间');return;}
+  const abort=new AbortController();state.scanAbort=abort;$('scanButton').disabled=true;$('cancelScan').hidden=false;
+  clear($('scanResults'));let areas=[];
+  if(r?.kind==='pe'&&region==='default')areas=[...r.sections.filter(x=>x.available&&x.entropy<=7.85).map(x=>({...x,label:x.name})),...(r.overlay&&r.overlay.entropy<=7.85?[{...r.overlay,label:'[overlay]'}]:[])];
+  else if(region.startsWith('section:')){const x=r.sections[Number(region.split(':')[1])];areas=[{...x,label:x.name}];}
+  else if(region==='overlay'&&r?.overlay)areas=[{...r.overlay,label:'[overlay]'}];
+  else if(region==='member'&&state.selectedMember)areas=[{offset:state.selectedMember.offset,available:state.selectedMember.size,label:state.selectedMember.name||`成员 ${state.selectedMember.index}`}];
+  else areas=[{offset:0,available:f.size,label:'文件开头'}];
+  if(!areas.length)text('scanStatus','没有可扫描的低熵区段；可手动选择具体区段查看原始线索。');
+  let total=0,found=[];
+  try {for(const area of areas){if(abort.signal.aborted)break;if(found.length>=200)break;
+      const result=await scanRegion(f,area.offset,area.available,{minChars,max:200-found.length,signal:abort.signal,onProgress:(n,cap)=>text('scanStatus',`正在扫描 ${area.label}：${formatSize(n)} / ${formatSize(cap)}…`)});
+      total+=Math.min(area.available,64*MiB);found.push(...result.found.map(x=>({...x,region:area.label})));
+    }
+    for(const x of found){const line=node('div','result-line');line.append(node('code','',hex(x.offset)),node('span','',`${x.region} · ${x.encoding}`),node('span','',x.text));$('scanResults').append(line);}
+    text('scanStatus',`找到 ${found.length} 条线索；最多显示 200 条。${r?.kind==='pe'&&region==='default'?'高熵区段已跳过。':''}`);
+  }catch(error){text('scanStatus',error.message);}finally{$('scanButton').disabled=false;$('cancelScan').hidden=true;state.scanAbort=null;}
+}
+function init(){const open=()=>$('fileInput').click();$('chooseButton').addEventListener('click',e=>{e.stopPropagation();open();});$('addButton').addEventListener('click',open);
+  $('dropzone').addEventListener('click',open);$('dropzone').addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();open();}});
+  $('fileInput').addEventListener('change',e=>{addFiles([...e.target.files]);e.target.value='';});
+  for(const event of ['dragenter','dragover'])$('dropzone').addEventListener(event,e=>{e.preventDefault();$('dropzone').classList.add('dragging');});
+  for(const event of ['dragleave','drop'])$('dropzone').addEventListener(event,e=>{e.preventDefault();$('dropzone').classList.remove('dragging');});
+  $('dropzone').addEventListener('drop',e=>addFiles([...e.dataTransfer.files]));
+  document.querySelectorAll('.tab').forEach(b=>b.addEventListener('click',()=>selectTab(b.dataset.tab)));
+  $('previewButton').addEventListener('click',previewText);$('scanButton').addEventListener('click',startScan);$('cancelScan').addEventListener('click',()=>state.scanAbort?.abort());
+  $('downloadText').addEventListener('click',()=>{const value=$('textOutput').value;if(!value){text('textStatus','没有可导出的文本');return;}downloadBlob(new Blob([value],{type:'text/plain;charset=utf-8'}),`${state.current?.file.name||'recovered'}.utf8.txt`);});
+  $('repairButton').addEventListener('click',()=>{try{$('textOutput').value=repairMojibake($('textOutput').value,$('wrongEncoding').value,$('actualEncoding').value);text('textStatus','已逆转当前文字，请核对后导出 UTF-8。');}catch(error){text('textStatus',error.message);}});
+}
+init();

@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#121b31">
+  <title>游戏文件识别台 · Game File Inspector</title>
+  <meta name="description" content="在浏览器中查看 EXE、AFS、游戏文本和资源目录。文件留在本机，不上传。">
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="./" aria-label="游戏文件识别台首页"><span class="brand-mark">G<span>F</span></span><span>游戏文件识别台<small>GAME FILE INSPECTOR</small></span></a>
+    <div class="top-actions"><span class="privacy"><span class="dot"></span>本机浏览器处理 · 不上传文件</span><a href="https://github.com/wt1234-donkey/game-file-inspector" target="_blank" rel="noopener noreferrer">查看源码 ↗</a></div>
+  </header>
+  <main>
+    <section class="hero">
+      <div class="hero-copy"><p class="eyebrow">GALGAME / VISUAL NOVEL TOOLKIT</p><h1>看清文件，<br><em>找到可读的线索。</em></h1><p>直接检查游戏 EXE、AFS 资源包和文本。查看区段、成员目录、真实文件头与编码预览，不用安装 Python。</p><div class="hero-points"><span>PE 资源与字符串</span><span>AFS 按需读取</span><span>日中编码预览</span></div></div>
+      <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="选择游戏文件">
+        <div class="drop-icon">⇧</div><strong>拖入文件，开始分析</strong><span>或点击选择 EXE、AFS、文本、ZIP 等文件</span><button id="chooseButton" class="primary" type="button">选择文件</button><small>大文件仅按需读取目录和选中成员</small>
+      </div>
+      <input id="fileInput" type="file" multiple hidden>
+    </section>
+    <div class="workspace">
+      <aside class="sidebar"><div class="pane-title"><span>当前文件</span><button id="addButton" type="button" title="添加文件">＋ 添加</button></div><div id="files" class="file-list"><div class="empty-side">还没有选择文件</div></div><div class="sidebar-foot">所有文件只在当前浏览器会话中读取。关闭网页后不会保留所选文件。</div></aside>
+      <section class="main-pane">
+        <div id="welcome" class="welcome"><span class="watermark">⌁</span><h2>从一个文件开始</h2><p>可同时选择多个文件，左侧切换查看。优先从 <code>file.dir</code>、<code>.afs</code> 或 <code>.exe</code> 开始。</p></div>
+        <div id="detail" hidden>
+          <div class="file-heading"><div><p class="eyebrow" id="kindLabel">FILE OVERVIEW</p><h2 id="filename"></h2><p id="fileMeta" class="muted"></p></div><span id="kindBadge" class="badge"></span></div>
+          <div id="notice" class="notice" role="status"></div>
+          <nav class="tabs" aria-label="分析页面"><button class="tab active" data-tab="structure" type="button">结构与目录</button><button class="tab" data-tab="strings" type="button">可读字符串</button><button class="tab" data-tab="text" type="button">文本与乱码</button></nav>
+          <div id="structurePanel" class="panel"></div>
+          <div id="stringsPanel" class="panel" hidden>
+            <div class="section-intro"><div><h3>扫描可读字符串</h3><p>显示字节偏移。二进制中的偶然字符可能是假线索；高熵区域默认跳过。</p></div></div>
+            <div class="controls"><label>扫描区域 <select id="scanRegion"></select></label><label>最短长度 <input id="minChars" type="number" min="3" max="100" value="6"></label><button id="scanButton" class="primary small" type="button">开始扫描</button><button id="cancelScan" class="secondary small" type="button" hidden>取消</button></div>
+            <div id="scanStatus" class="subtle"></div><div id="scanResults" class="results"></div>
+          </div>
+          <div id="textPanel" class="panel" hidden>
+            <div class="section-intro"><div><h3>文本预览与编码</h3><p>选错编码产生的乱码可重新解码原始字节。已经被错误保存的文字可尝试下方逆转。</p></div></div>
+            <div class="controls"><label>编码 <select id="encoding"><option value="auto">自动尝试</option><option value="utf-8">UTF-8</option><option value="shift_jis">CP932 / Shift-JIS</option><option value="gb18030">GB18030</option><option value="big5">Big5</option><option value="euc-jp">EUC-JP</option><option value="utf-16le">UTF-16LE</option></select></label><button id="previewButton" class="primary small" type="button">预览</button><button id="downloadText" class="secondary small" type="button">导出 UTF-8</button></div>
+            <p id="textStatus" class="subtle"></p><textarea id="textOutput" spellcheck="false" placeholder="选择文件或 AFS 成员后点击预览；也可以在此粘贴已保存的乱码文字。"></textarea>
+            <div class="repair"><strong>已保存的乱码？</strong><label>误用编码 <select id="wrongEncoding"><option value="windows-1252">Windows-1252</option><option value="latin1">Latin-1</option></select></label><label>原始编码 <select id="actualEncoding"><option value="utf-8">UTF-8</option><option value="shift_jis">CP932</option><option value="gb18030">GB18030</option></select></label><button id="repairButton" class="secondary small" type="button">尝试逆转</button></div>
+          </div>
+        </div>
+      </section>
+    </div>
+    <section class="scope"><div><span class="scope-index">01 / IDENTIFY</span><h3>先识别，再决定下一步</h3><p>文件扩展名只是线索。网页会读取实际文件头，例如把名称为 ADX、内容为 Ogg 的音频识别出来。</p></div><div><span class="scope-index">02 / INSPECT</span><h3>大型资源包按需读取</h3><p>AFS 只读取目录和当前成员片段；语音包可按名称筛选和分页，原始文件保留在你的电脑上。</p></div><div><span class="scope-index">03 / LIMITS</span><h3>识别不等于解密</h3><p>专有脚本、压缩或加密内容需要针对性的解析器。工具会标明无法确认的部分，不会把伪乱码说成剧情。</p></div></section>
+  </main>
+  <footer>开源只读分析工具 <span>·</span> 文件不会发送到服务器 <span>·</span> <a href="https://github.com/wt1234-donkey/game-file-inspector">GitHub 仓库</a></footer>
+  <script type="module" src="./app.mjs"></script>
+</body>
+</html>
