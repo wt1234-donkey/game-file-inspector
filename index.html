@@ -40,8 +40,8 @@
           </div>
           <div id="textPanel" class="panel" hidden>
             <div class="section-intro"><div><h3>文本预览与编码</h3><p>选错编码产生的乱码可重新解码原始字节。已经被错误保存的文字可尝试下方逆转。</p></div></div>
-            <div class="controls"><label>编码 <select id="encoding"><option value="auto">自动尝试</option><option value="utf-8">UTF-8</option><option value="shift_jis">CP932 / Shift-JIS</option><option value="gb18030">GB18030</option><option value="big5">Big5</option><option value="euc-jp">EUC-JP</option><option value="utf-16le">UTF-16LE</option></select></label><button id="previewButton" class="primary small" type="button">预览</button><button id="downloadText" class="secondary small" type="button">导出 UTF-8</button></div>
-            <p id="textStatus" class="subtle"></p><textarea id="textOutput" spellcheck="false" placeholder="选择文件或 AFS 成员后点击预览；也可以在此粘贴已保存的乱码文字。"></textarea>
+            <div class="controls"><label>编码 <select id="encoding"><option value="auto">自动尝试</option><option value="utf-8">UTF-8</option><option value="shift_jis">CP932 / Shift-JIS</option><option value="gb18030">GB18030</option><option value="big5">Big5</option><option value="euc-jp">EUC-JP</option><option value="euc-kr">EUC-KR</option><option value="utf-16le">UTF-16LE</option><option value="utf-16be">UTF-16BE</option></select></label><button id="previewButton" class="primary small" type="button">预览</button><button id="downloadText" class="secondary small" type="button">导出 UTF-8</button></div>
+            <p id="textStatus" class="subtle"></p><div id="encodingChoices" class="encoding-candidates"></div><textarea id="textOutput" spellcheck="false" placeholder="选择文件或包内成员后点击预览；也可以在此粘贴已保存的乱码文字。"></textarea>
             <div class="repair"><strong>已保存的乱码？</strong><label>误用编码 <select id="wrongEncoding"><option value="windows-1252">Windows-1252</option><option value="latin1">Latin-1</option></select></label><label>原始编码 <select id="actualEncoding"><option value="utf-8">UTF-8</option><option value="shift_jis">CP932</option><option value="gb18030">GB18030</option></select></label><button id="repairButton" class="secondary small" type="button">尝试逆转</button></div>
           </div>
         </div>

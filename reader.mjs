@@ -231,24 +231,41 @@ export async function inspect(file) {
   return {kind, note:({xp3:'XP3：已识别，暂不解包',rpa:'RPA：已识别，暂不解包',unity:'UnityFS：已识别，暂不解包',text:'文本文件：使用「文本」页预览和转换编码'})[kind] || '可尝试扫描可读字符串或手动预览文本。'};
 }
 export function decodeText(bytes, encoding='utf-8') { return decoder(encoding, true).decode(bytes); }
-export function bestDecode(bytes) {
-  if (bytes[0]===0xef&&bytes[1]===0xbb&&bytes[2]===0xbf) return {encoding:'utf-8',text:decodeText(bytes,'utf-8')};
-  if (bytes[0]===0xff&&bytes[1]===0xfe) return {encoding:'utf-16le',text:decodeText(bytes,'utf-16le')};
-  const choices=['utf-8','shift_jis','gb18030','big5','euc-kr','utf-16le'];
-  const candidate=[];
-  for (const encoding of choices) {
-    try {
-      const text=decodeText(bytes,encoding);
-      const controls=[...text].filter(c=>c<' ' && !'\r\n\t'.includes(c)).length;
-      const privateChars=[...text].filter(c=>c>='\ue000'&&c<='\uf8ff').length;
-      const cjk=[...text].filter(c=>/[\u3040-\u30ff\u3400-\u9fff]/u.test(c)).length;
-      const score=(encoding==='utf-8'?10:0)+cjk*0.05-controls*10-privateChars*5;
-      candidate.push({encoding,text,score});
-    } catch { /* strict decode failed */ }
+const textEncodings=['utf-8','shift_jis','gb18030','big5','euc-jp','euc-kr','utf-16le','utf-16be'];
+export function rankDecodings(bytes) {
+  const bom=bytes[0]===0xef&&bytes[1]===0xbb&&bytes[2]===0xbf?'utf-8':bytes[0]===0xff&&bytes[1]===0xfe?'utf-16le':bytes[0]===0xfe&&bytes[1]===0xff?'utf-16be':null;
+  const sample=bytes.subarray(0,Math.min(bytes.length,16384));
+  const ranked=[];
+  for(const encoding of textEncodings){
+    let decoded;
+    for(let trim=0;trim<4&&trim<=sample.length;trim++){
+      try{decoded=decodeText(sample.subarray(0,sample.length-trim),encoding);break;}catch{/* sample may end inside one character */}
+    }
+    if(decoded===undefined)continue;
+    const n=Math.max(1,decoded.length),count=re=>(decoded.match(re)||[]).length;
+    const controls=count(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g);
+    const privateChars=count(/[\ue000-\uf8ff]/g);
+    const kana=count(/[\u3040-\u30ff]/g),halfwidth=count(/[\uff61-\uff9f]/g);
+    const cjk=count(/[\u3400-\u9fff]/g);
+    const strange=count(/[\u0370-\u052f\u0590-\u08ff\u2000-\u206f]/g);
+    let score=(encoding==='utf-8'?8:0)+Math.min(kana/n,0.5)*55+Math.min(cjk/n,0.7)*4
+      -controls/n*250-privateChars/n*90-halfwidth/n*35-strange/n*12;
+    if(encoding==='utf-16le'||encoding==='utf-16be'){
+      const evenZeros=sample.filter((b,i)=>i%2===0&&b===0).length;
+      const oddZeros=sample.filter((b,i)=>i%2===1&&b===0).length;
+      score+=(evenZeros+oddZeros)/Math.max(1,sample.length)>0.16?10:0;
+    }
+    if(bom)score+=encoding===bom?100:-100;
+    ranked.push({encoding,score:Math.round(score*10)/10,sample:decoded.slice(0,3000)});
   }
-  if (!candidate.length) throw Error('无法无损自动解码，请手动指定编码');
-  candidate.sort((a,b)=>b.score-a.score);
-  return candidate[0];
+  ranked.sort((a,b)=>b.score-a.score);
+  return ranked;
+}
+export function bestDecode(bytes) {
+  const ranked=rankDecodings(bytes);
+  if(!ranked.length)throw Error('无法无损自动解码，请手动指定编码');
+  try{return {encoding:ranked[0].encoding,text:decodeText(bytes,ranked[0].encoding),alternatives:ranked.slice(0,3),uncertain:ranked[0].score-(ranked[1]?.score??-100)<5};}
+  catch{throw Error(`候选 ${ranked[0].encoding} 无法解码整个文件；可能含混合编码或损坏字节，请手动选择并核对`);}
 }
 export function repairMojibake(text, wrong='windows-1252', actual='utf-8') {
   const extra='€\u0081‚ƒ„…†‡ˆ‰Š‹Œ\u008dŽ\u008f\u0090‘’“”•–—˜™š›œ\u009džŸ';
