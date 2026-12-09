@@ -4,6 +4,7 @@ import {inspect,parseAFS,parsePE,afsMember,zipMember,bestDecode,rankDecodings,de
 import {deflateRawSync} from 'node:zlib';
 import {classifyClue,clueCategories} from '../clues.mjs';
 import {organizeClues,findReferencedFile,clueProvenance,cluesCSV} from '../insight.mjs';
+import {makeTextSession,textForExport,PREVIEW_CHARS} from '../text-session.mjs';
 
 function sampleAFS() {
   const a=new Uint8Array(256),v=new DataView(a.buffer);
@@ -96,6 +97,14 @@ test('UTF-16 without BOM and UTF-16BE with BOM preserve Japanese',()=>{
   assert.match(bestDecode(little).text,/彼女はずっと/);
   assert.equal(bestDecode(big).encoding,'utf-16be');
   assert.equal(bestDecode(big).text,'「彼女は');
+});
+test('long script exports all decoded characters until the visible preview is edited',()=>{
+  const full='台詞'.repeat(PREVIEW_CHARS/2+1),file={name:'scenario.ks'},item={name:'start.ks'};
+  const session=makeTextSession(file,item,full);
+  assert.equal(session.preview.length,PREVIEW_CHARS);
+  assert.equal(textForExport(session,session.preview).length,full.length);
+  session.edited=true;
+  assert.equal(textForExport(session,'修改后的预览'),'修改后的预览');
 });
 test('meaningful clues reject code and lookup-table fragments',async()=>{
   assert.equal(isLikelyText('D$4UUUPUUUQ'),false);
