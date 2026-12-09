@@ -1,9 +1,10 @@
 import {inspect,bytesAt,signatureType,afsMember,zipMember,bestDecode,rankDecodings,decodeText,repairMojibake,scanRegion} from './reader.mjs';
 import {classifyClue,clueCategories} from './clues.mjs';
 import {organizeClues,primaryClueCategories,findReferencedFile,clueProvenance,cluesCSV} from './insight.mjs';
+import {makeTextSession,textForExport} from './text-session.mjs';
 
 const $ = id => document.getElementById(id);
-const state = {files:[], current:null, selectedMember:null, page:0, filter:'', scanAbort:null, scanClues:[], audioUrl:null};
+const state = {files:[], current:null, selectedMember:null, page:0, filter:'', scanAbort:null, scanClues:[], audioUrl:null, textSession:null, textRequest:0};
 const MiB = 1024 * 1024;
 const formatSize = n => n >= MiB ? `${(n/MiB).toFixed(1)} MiB` : n >= 1024 ? `${(n/1024).toFixed(1)} KiB` : `${n} B`;
 const hex = n => n == null ? '—' : `0x${n.toString(16).toUpperCase()}`;
@@ -30,9 +31,10 @@ function selectTab(name){for(const b of document.querySelectorAll('.tab'))b.clas
   for(const tab of ['structure','strings','text'])$(tab+'Panel').hidden=tab!==name;
 }
 function releaseAudio(){if(state.audioUrl){URL.revokeObjectURL(state.audioUrl);state.audioUrl=null;}}
+function resetText(){state.textRequest++;state.textSession=null;$('textOutput').value='';clear($('encodingChoices'));text('textStatus','');text('downloadText','导出当前文本');}
 async function selectFile(file){state.scanAbort?.abort();state.current={file, report:null};state.selectedMember=null;state.filter='';state.page=0;releaseAudio();
   $('welcome').hidden=true;$('detail').hidden=false;drawFiles();selectTab('structure');clear($('structurePanel')).append(node('p','muted','正在读取文件头和目录…'));
-  state.scanClues=[];clear($('scanResults'));clear($('hexOutput'));clear($('encodingChoices'));text('hexStatus','');$('clueCategory').value='all';$('textOutput').value='';text('filename',file.name);text('fileMeta',formatSize(file.size));text('kindBadge','分析中');setNotice('只读取当前浏览器选择的文件，不发送到 GitHub 或其他服务器。');
+  state.scanClues=[];clear($('scanResults'));clear($('hexOutput'));resetText();text('hexStatus','');$('clueCategory').value='all';text('filename',file.name);text('fileMeta',formatSize(file.size));text('kindBadge','分析中');setNotice('只读取当前浏览器选择的文件，不发送到 GitHub 或其他服务器。');
   try {const report=await inspect(file);if(state.current?.file!==file)return;state.current.report=report;renderReport();}
   catch(error){if(state.current?.file!==file)return;text('kindBadge','无法解析');clear($('structurePanel')).append(node('p','warn',error.message));setNotice('文件头或目录无法解析；可试试「可读字符串」或「文本与乱码」。',true);setRegions();}
 }
@@ -68,7 +70,7 @@ function renderAFS(panel,r){clear(panel);panel.append(block('资源包目录',r.
   const slot=node('div');slot.id='memberSlot';panel.append(slot);
   if(state.selectedMember && r.items[state.selectedMember.index]===state.selectedMember)renderMember(slot,state.selectedMember);
 }
-async function selectMember(item){state.selectedMember=item;releaseAudio();const slot=$('memberSlot');clear(slot).append(node('p','muted','正在读取成员文件头…'));setRegions();
+async function selectMember(item){state.selectedMember=item;resetText();releaseAudio();const slot=$('memberSlot');clear(slot).append(node('p','muted','正在读取成员文件头…'));setRegions();
   const file=state.current.file;
   try {const bytes=await bytesAt(file,item.offset,Math.min(item.size,32));if(state.current.file!==file||state.selectedMember!==item)return;item.realType=signatureType(bytes);renderMember(slot,item);}
   catch(error){clear(slot).append(node('p','warn',error.message));}
@@ -141,7 +143,7 @@ function renderZIP(panel,r){clear(panel);panel.append(block('ZIP 目录',r.note)
   const slot=node('div');slot.id='zipMemberSlot';panel.append(slot);
   if(state.selectedMember&&r.items[state.selectedMember.index]===state.selectedMember)showZIPMember(slot,state.selectedMember);
 }
-function selectZIPMember(item){state.selectedMember=item;setRegions();showZIPMember($('zipMemberSlot'),item);}
+function selectZIPMember(item){state.selectedMember=item;resetText();setRegions();showZIPMember($('zipMemberSlot'),item);}
 async function showZIPMember(slot,item){const file=state.current?.file;if(!file||!slot)return;clear(slot).append(node('p','muted','正在校验并读取所选成员…'));
   try{const bytes=await zipMember(file,item);if(state.current?.file!==file||state.selectedMember!==item||!slot.isConnected)return;
     const type=signatureType(bytes.subarray(0,32)),box=node('div','member-box');box.append(node('h4','',`${item.index} · ${item.name||'未命名成员'}`));
@@ -155,13 +157,14 @@ async function showZIPMember(slot,item){const file=state.current?.file;if(!file|
 }
 function renderGeneric(panel,r){panel.append(block('文件识别结果',r.note));panel.append(statGrid([['文件类型',r.kind.toUpperCase()],['大小',formatSize(state.current.file.size)],['文本预览','可尝试'],['原文件','保持不变']]));}
 async function previewText(){const f=state.current?.file;if(!f)return;const item=state.selectedMember;
+  const request=++state.textRequest;state.textSession=null;$('textOutput').value='';clear($('encodingChoices'));text('downloadText','导出当前文本');text('textStatus','正在读取并解码文本…');
   try {let bytes;
     if(state.current.report?.kind==='afs'&&item)bytes=await afsMember(f,item);
     else if(state.current.report?.kind==='zip'&&item)bytes=await zipMember(f,item);
     else if(state.current.report?.kind==='zip')throw Error('请先在 ZIP 目录中选择一个文件成员。');
     else if(f.size<=32*MiB)bytes=await bytesAt(f,0,f.size);
     else throw Error('完整文本预览上限为 32 MiB；请先选择包内成员。');
-    if(state.current?.file!==f||state.selectedMember!==item)return;
+    if(state.current?.file!==f||state.selectedMember!==item||state.textRequest!==request)return;
     const candidates=rankDecodings(bytes.subarray(0,Math.min(bytes.length,16384)));
     const choices=clear($('encodingChoices'));
     if(candidates.length){choices.append(node('strong','', '编码候选（点击切换并核对原文）'));
@@ -178,9 +181,12 @@ async function previewText(){const f=state.current?.file;if(!f)return;const item
     let decoded;
     if($('encoding').value==='auto')decoded=bestDecode(bytes);
     else decoded={encoding:$('encoding').value,text:decodeText(bytes,$('encoding').value)};
-    $('textOutput').value=decoded.text.slice(0,200000);text('textStatus',`${decoded.encoding} · ${bytes.length.toLocaleString()} 字节${decoded.text.length>200000?' · 仅显示前 20 万字符，导出也仅包含显示部分':''}。${$('encoding').value==='auto'&&decoded.uncertain?'编码判断不确定，请比较候选。':''}这是编码候选预览，尚未证明属于剧情或完成脚本解析。`);
+    state.textSession=makeTextSession(f,item,decoded.text);
+    $('textOutput').value=state.textSession.preview;
+    text('downloadText',decoded.text.length>200000?'导出完整 UTF-8':'导出 UTF-8');
+    text('textStatus',`${decoded.encoding} · ${bytes.length.toLocaleString()} 字节${decoded.text.length>200000?' · 页面仅显示前 20 万字符，未编辑时可导出完整文本':''}。${$('encoding').value==='auto'&&decoded.uncertain?'编码判断不确定，请比较候选。':''}这是编码候选预览，尚未证明属于剧情或完成脚本解析。`);
     selectTab('text');
-  }catch(error){text('textStatus',error.message);}
+  }catch(error){if(state.current?.file===f&&state.selectedMember===item&&state.textRequest===request)text('textStatus',error.message);}
 }
 function renderClues(){const panel=clear($('scanResults')),selected=$('clueCategory').value;
   const grouped=organizeClues(state.scanClues),quiet=new Set(['system','errors','metadata','other']);
@@ -256,7 +262,15 @@ function init(){const open=()=>$('fileInput').click();$('chooseButton').addEvent
   $('exportClues').addEventListener('click',()=>{if(!state.scanClues.length)return;
     downloadBlob(new Blob([cluesCSV(state.scanClues,state.current?.report?.kind)],{type:'text/csv;charset=utf-8'}),`${state.current.file.name}.clues.csv`);
   });
-  $('downloadText').addEventListener('click',()=>{const value=$('textOutput').value;if(!value){text('textStatus','没有可导出的文本');return;}downloadBlob(new Blob([value],{type:'text/plain;charset=utf-8'}),`${state.current?.file.name||'recovered'}.utf8.txt`);});
-  $('repairButton').addEventListener('click',()=>{try{$('textOutput').value=repairMojibake($('textOutput').value,$('wrongEncoding').value,$('actualEncoding').value);text('textStatus','已逆转当前文字，请核对后导出 UTF-8。');}catch(error){text('textStatus',error.message);}});
+  $('textOutput').addEventListener('input',()=>{if(!state.textSession)return;state.textSession.edited=true;text('downloadText','导出已编辑文本');
+    if(state.textSession.full.length>200000)text('textStatus','已编辑当前显示的前 20 万字符；导出只包含编辑区的内容，不会附加未显示的后半部分。');});
+  $('downloadText').addEventListener('click',()=>{const session=state.textSession;
+    const complete=session&&!session.edited&&session.file===state.current?.file&&session.item===state.selectedMember;
+    const value=textForExport(complete?session:null,$('textOutput').value);
+    if(!value){text('textStatus','没有可导出的文本');return;}
+    downloadBlob(new Blob([value],{type:'text/plain;charset=utf-8'}),`${state.current?.file.name||'recovered'}.utf8.txt`);
+    text('textStatus',complete?`已导出完整 UTF-8 文本（${value.length.toLocaleString()} 字符）。`:`已导出当前编辑区文本（${value.length.toLocaleString()} 字符）。`);
+  });
+  $('repairButton').addEventListener('click',()=>{try{$('textOutput').value=repairMojibake($('textOutput').value,$('wrongEncoding').value,$('actualEncoding').value);if(state.textSession)state.textSession.edited=true;text('downloadText','导出已编辑文本');text('textStatus',state.textSession?.full.length>200000?'已逆转显示的片段；导出仅包含当前编辑区，不包含未显示部分。':'已逆转当前文字，请核对后导出 UTF-8。');}catch(error){text('textStatus',error.message);}});
 }
 init();
