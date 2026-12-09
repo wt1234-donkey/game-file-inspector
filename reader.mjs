@@ -177,21 +177,47 @@ export async function parseZIP(file) {
     if (!safe(v,p,46) || u32(v,p)!==0x02014b50) throw Error('ZIP 目录损坏');
     const nameLen=u16(v,p+28), extra=u16(v,p+30), comment=u16(v,p+32);
     if (!safe(v,p+46,nameLen+extra+comment)) throw Error('ZIP 文件名越界');
-    const flags=u16(v,p+8),utf8=(flags&0x800)!==0, nameBytes=raw.subarray(p+46,p+46+nameLen);
-    let name,nameEncoding= utf8?'UTF-8':'旧版 ZIP 文件名编码未声明';
-    if(utf8) name=decoder('utf-8',true).decode(nameBytes);
-    else if(nameBytes.every(b=>b<128)) name=ascii(nameBytes);
-    else {try{name=decoder('shift_jis',true).decode(nameBytes);nameEncoding='按 Shift-JIS 猜测';}
-      catch{name=decoder('windows-1252').decode(nameBytes);nameEncoding='按 Windows-1252 猜测';}}
+    const flags=u16(v,p+8),nameBytes=raw.slice(p+46,p+46+nameLen), extraBytes=raw.slice(p+46+nameLen,p+46+nameLen+extra);
+    const {name,nameEncoding}=decodeZIPName(nameBytes,flags,extraBytes);
     const packed=u32(v,p+20),size=u32(v,p+24),localOffset=u32(v,p+42),disk=u16(v,p+34);
     if(packed===0xffffffff||size===0xffffffff||localOffset===0xffffffff) throw Error('暂不支持 ZIP64 成员');
     if(disk!==0||localOffset+30>file.size) throw Error('ZIP 成员位置无效或属于其他分卷');
-    items.push({index:i,name,nameEncoding,offset:localOffset,size,packed,method:u16(v,p+10),flags,crc:u32(v,p+16),directory:name.endsWith('/')});
+    items.push({index:i,name,nameEncoding,nameBytes,extraBytes,offset:localOffset,size,packed,method:u16(v,p+10),flags,crc:u32(v,p+16),directory:name.endsWith('/')});
     p+=46+nameLen+extra+comment;
   }
-  return {kind:'zip',count,items,note:'点击成员按需解压和预览。旧 ZIP 文件名编码未声明时仅作猜测；不运行成员文件。'};
+  return {kind:'zip',count,items,nameEncoding:'auto',note:'点击成员按需解压和预览。旧 ZIP 文件名编码未声明时可切换目录编码；不运行成员文件。'};
 }
 function crc32(bytes){let crc=0xffffffff;for(const byte of bytes){crc^=byte;for(let j=0;j<8;j++)crc=crc&1?(crc>>>1)^0xedb88320:crc>>>1;}return (crc^0xffffffff)>>>0;}
+export function decodeZIPName(nameBytes,flags=0,extraBytes=new Uint8Array(),encoding='auto') {
+  if(flags&0x800)return {name:decodeText(nameBytes,'utf-8'),nameEncoding:'UTF-8 标志'};
+  // Info-ZIP 0x7075 stores a UTF-8 path with a CRC of the original name.
+  const extra=view(extraBytes);
+  for(let p=0;safe(extra,p,4);){
+    const tag=u16(extra,p),length=u16(extra,p+2);p+=4;
+    if(!safe(extra,p,length))break;
+    if(tag===0x7075&&length>=5&&extraBytes[p]===1&&u32(extra,p+1)===crc32(nameBytes)){
+      try{return {name:decodeText(extraBytes.subarray(p+5,p+length),'utf-8'),nameEncoding:'Unicode 路径（CRC 已验证）'};}
+      catch{/* ignore invalid UTF-8 and use original name bytes */}
+    }
+    p+=length;
+  }
+  if(nameBytes.every(b=>b<128))return {name:ascii(nameBytes),nameEncoding:'ASCII'};
+  if(encoding!=='auto'){
+    try{return {name:decodeText(nameBytes,encoding),nameEncoding:`按 ${encoding} 显示`};}
+    catch{return {name:`[无法按 ${encoding} 解码：${[...nameBytes].map(b=>b.toString(16).padStart(2,'0')).join(' ')}]`,nameEncoding:`${encoding} 解码失败`};}
+  }
+  for(const candidate of ['shift_jis','gb18030','big5']){
+    try{return {name:decodeText(nameBytes,candidate),nameEncoding:`按 ${candidate} 猜测`};}
+    catch{/* try next legacy code page */}
+  }
+  return {name:decoder('windows-1252').decode(nameBytes),nameEncoding:'按 Windows-1252 猜测'};
+}
+export function setZIPNameEncoding(report,encoding){
+  if(!['auto','shift_jis','gb18030','big5'].includes(encoding))throw Error('不支持的 ZIP 文件名编码');
+  report.nameEncoding=encoding;
+  for(const item of report.items){const decoded=decodeZIPName(item.nameBytes,item.flags,item.extraBytes,encoding);
+    item.name=decoded.name;item.nameEncoding=decoded.nameEncoding;item.directory=item.name.endsWith('/');}
+}
 export async function zipMember(file,item) {
   const max=32*MiB;
   if(item.directory) throw Error('这是目录，没有可读取的内容');

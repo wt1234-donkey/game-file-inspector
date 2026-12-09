@@ -1,4 +1,4 @@
-import {inspect,bytesAt,signatureType,afsMember,zipMember,bestDecode,rankDecodings,decodeText,repairMojibake,scanRegion} from './reader.mjs';
+import {inspect,bytesAt,signatureType,afsMember,zipMember,bestDecode,rankDecodings,decodeText,repairMojibake,scanRegion,setZIPNameEncoding} from './reader.mjs';
 import {classifyClue,clueCategories} from './clues.mjs';
 import {organizeClues,primaryClueCategories,findReferencedFile,clueProvenance,cluesCSV} from './insight.mjs';
 import {makeTextSession,textForExport} from './text-session.mjs';
@@ -133,7 +133,14 @@ function renderPE(panel,r){panel.append(block('PE 程序结构','区段的熵值
 }
 function renderZIP(panel,r){clear(panel);panel.append(block('ZIP 目录',r.note));panel.append(statGrid([['成员数量',r.count.toLocaleString()],['成员读取','按需'],['支持方法','存储 / Deflate'],['原文件','保持不变']]));
   const tools=node('div','controls'),search=node('input');search.type='search';search.placeholder='筛选文件名或序号';search.value=state.filter;
-  search.addEventListener('input',()=>{const position=search.selectionStart;state.filter=search.value.trim().toLowerCase();state.page=0;renderZIP($('structurePanel'),r);const next=$('structurePanel').querySelector('input[type=search]');next?.focus();next?.setSelectionRange(position,position);});tools.append(search);panel.append(tools);
+  search.addEventListener('input',()=>{const position=search.selectionStart;state.filter=search.value.trim().toLowerCase();state.page=0;renderZIP($('structurePanel'),r);const next=$('structurePanel').querySelector('input[type=search]');next?.focus();next?.setSelectionRange(position,position);});tools.append(search);
+  const label=node('label','', '旧 ZIP 文件名编码 '),encoding=node('select');
+  for(const [value,caption] of [['auto','自动猜测'],['shift_jis','CP932 / Shift-JIS'],['gb18030','GB18030'],['big5','Big5']]){
+    const option=node('option','',caption);option.value=value;encoding.append(option);
+  }
+  encoding.value=r.nameEncoding;encoding.addEventListener('change',()=>{setZIPNameEncoding(r,encoding.value);state.filter='';state.page=0;resetText();renderZIP($('structurePanel'),r);});
+  label.append(encoding);tools.append(label);panel.append(tools);
+  panel.append(node('p','subtle','仅影响旧 ZIP 的目录名称、搜索和另存文件名；UTF-8 标志及校验有效的 Unicode 路径优先使用原记录。成员内容编码在「文本与乱码」页单独选择。'));
   const filtered=r.items.filter(item=>!state.filter||item.name.toLowerCase().includes(state.filter)||String(item.index).includes(state.filter));
   const pageSize=25,pages=Math.max(1,Math.ceil(filtered.length/pageSize));state.page=Math.min(state.page,pages-1);
   const items=filtered.slice(state.page*pageSize,(state.page+1)*pageSize);
