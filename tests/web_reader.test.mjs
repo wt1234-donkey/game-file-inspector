@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {inspect,parseAFS,parsePE,afsMember,zipMember,bestDecode,rankDecodings,decodeText,repairMojibake,scanRegion,isLikelyText} from '../reader.mjs';
+import {inspect,parseAFS,parsePE,afsMember,zipMember,bestDecode,rankDecodings,decodeText,repairMojibake,scanRegion,isLikelyText,decodeZIPName,setZIPNameEncoding} from '../reader.mjs';
 import {deflateRawSync} from 'node:zlib';
 import {classifyClue,clueCategories} from '../clues.mjs';
 import {organizeClues,findReferencedFile,clueProvenance,cluesCSV} from '../insight.mjs';
@@ -33,17 +33,17 @@ function samplePE() {
   a.set(new TextEncoder().encode('OVERLAY-TEST'),0x400);
   return new File([a],'sample.exe');
 }
-function sampleZIP({method=8,flags=8,corrupt=false,claimedSize=null}={}) {
-  const name=new TextEncoder().encode('scenario/start.txt'),source=new TextEncoder().encode('Hello from a compressed scenario.');
+function sampleZIP({method=8,flags=8,corrupt=false,claimedSize=null,name=new TextEncoder().encode('scenario/start.txt'),extra=new Uint8Array()}={}) {
+  const source=new TextEncoder().encode('Hello from a compressed scenario.');
   const packed=method===8?new Uint8Array(deflateRawSync(source)):source;
   const local=new Uint8Array(30+name.length+packed.length),lv=new DataView(local.buffer);
   lv.setUint32(0,0x04034b50,true);lv.setUint16(6,flags,true);lv.setUint16(8,method,true);
   lv.setUint16(26,name.length,true);local.set(name,30);local.set(packed,30+name.length);
   let crc=0xffffffff;for(const b of source){crc^=b;for(let j=0;j<8;j++)crc=crc&1?(crc>>>1)^0xedb88320:crc>>>1;}crc=(crc^0xffffffff)>>>0;
-  const central=new Uint8Array(46+name.length),cv=new DataView(central.buffer);
+  const central=new Uint8Array(46+name.length+extra.length),cv=new DataView(central.buffer);
   cv.setUint32(0,0x02014b50,true);cv.setUint16(8,flags,true);cv.setUint16(10,method,true);
   cv.setUint32(16,corrupt?crc^1:crc,true);cv.setUint32(20,packed.length,true);cv.setUint32(24,claimedSize??source.length,true);
-  cv.setUint16(28,name.length,true);central.set(name,46);
+  cv.setUint16(28,name.length,true);cv.setUint16(30,extra.length,true);central.set(name,46);central.set(extra,46+name.length);
   const end=new Uint8Array(22),ev=new DataView(end.buffer);
   ev.setUint32(0,0x06054b50,true);ev.setUint16(8,1,true);ev.setUint16(10,1,true);
   ev.setUint32(12,central.length,true);ev.setUint32(16,local.length,true);
@@ -60,6 +60,32 @@ test('ZIP encrypted and oversized members fail before extraction',async()=>{
   const encrypted=sampleZIP({flags:1}),large=sampleZIP({claimedSize:33*1024*1024});
   await assert.rejects(zipMember(encrypted,(await inspect(encrypted)).items[0]),/已加密/);
   await assert.rejects(zipMember(large,(await inspect(large)).items[0]),/32 MiB/);
+});
+test('legacy ZIP names can be shown with a chosen Chinese or Japanese encoding',async()=>{
+  const chinese=Uint8Array.from(Buffer.from('bee7c7e9bdc5b1be2e747874','hex'));
+  const report=await inspect(sampleZIP({name:chinese}));
+  setZIPNameEncoding(report,'gb18030');
+  assert.equal(report.items[0].name,'剧情脚本.txt');
+  assert.equal(report.items[0].nameEncoding,'按 gb18030 显示');
+  setZIPNameEncoding(report,'auto');
+  assert.equal(report.items[0].nameEncoding,'按 shift_jis 猜测');
+  const japanese=Uint8Array.from(Buffer.from('83568369838a83492e747874','hex'));
+  assert.equal(decodeZIPName(japanese,0,new Uint8Array(),'shift_jis').name,'シナリオ.txt');
+});
+test('CRC validated ZIP Unicode path takes precedence over a manual legacy choice',async()=>{
+  const raw=Uint8Array.from(Buffer.from('bee7c7e9bdc5b1be2e747874','hex'));
+  const utf8=new TextEncoder().encode('scenario/剧情.txt');
+  const extra=new Uint8Array(4+1+4+utf8.length),v=new DataView(extra.buffer);
+  v.setUint16(0,0x7075,true);v.setUint16(2,5+utf8.length,true);extra[4]=1;
+  v.setUint32(5,0xeade837c,true);extra.set(utf8,9);
+  const file=sampleZIP({name:raw,extra}),report=await inspect(file);
+  assert.equal(report.items[0].name,'scenario/剧情.txt');
+  setZIPNameEncoding(report,'shift_jis');
+  assert.equal(report.items[0].name,'scenario/剧情.txt');
+  assert.match(report.items[0].nameEncoding,/CRC 已验证/);
+  assert.equal((await zipMember(file,report.items[0])).length,'Hello from a compressed scenario.'.length);
+  v.setUint32(5,0,true);
+  assert.equal(decodeZIPName(raw,0,extra,'gb18030').name,'剧情脚本.txt');
 });
 test('AFS index preserves names and true Ogg signature',async()=>{
   const f=sampleAFS(),r=await inspect(f);
